@@ -11,3 +11,4 @@ data/secret.key
 data/users.json
 data/conversations/
 data/users/
+/release/

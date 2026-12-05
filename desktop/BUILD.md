@@ -53,7 +53,7 @@ npm run build && npx electron-builder --win portable --x64
 The version comes from `version` in `desktop/package.json`, and it appears in the file names and in **Help → About**. Keep it the same as the server's version, which is in the repo's `VERSION` file, `backend/pyproject.toml` and `backend/cokcopilot/__init__.py`. To change it:
 
 ```bash
-npm version 3.1.0 --no-git-tag-version
+npm version 3.2.0 --no-git-tag-version
 ```
 
 ## Preset the server address

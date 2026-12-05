@@ -1,6 +1,6 @@
 [project]
 name = "cokcopilot"
-version = "3.1.0"
+version = "3.2.0"
 description = "Desktop AI chat for OpenAI-compatible APIs, with Knowledge Base, memory, skills and MCP tools"
 license = "MIT"
 requires-python = ">=3.11"
