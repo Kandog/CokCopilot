@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  BarChart3, BookOpen, Brain, Download, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plug, Search, Settings, Sparkles, SquarePen,
+  BarChart3, BookOpen, Brain, Briefcase, Download, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plug, Search, Settings, Sparkles, SquarePen,
   Trash2, Users, UsersRound,
 } from "lucide-react";
 import type { ConversationSummary, Group, Me } from "../api";
@@ -88,6 +88,9 @@ export function Sidebar(props: {
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
   onPanel: (p: PanelName) => void;
+  /** Cowork: hand off multi-step tasks that run in the background. */
+  coworkActive: boolean;
+  onCowork: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
@@ -138,6 +141,10 @@ export function Sidebar(props: {
       <button className="new-chat" onClick={props.onNew}>
         <SquarePen size={17} /> {group ? "New group chat" : "New chat"} <kbd>Ctrl N</kbd>
       </button>
+      <button className={`nav-item cowork-nav${props.coworkActive ? " active" : ""}`} onClick={props.onCowork}
+        aria-label="Cowork" title="Cowork: hand off multi-step work that runs in the background">
+        <Briefcase size={17} /> Cowork
+      </button>
       <label className="search">
         <Search size={15} />
         <input id="convo-search" placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -171,7 +178,7 @@ export function Sidebar(props: {
                   key={c.id}
                   role="button"
                   tabIndex={0}
-                  className={`convo-item${c.id === props.currentId ? " active" : ""}`}
+                  className={`convo-item${c.id === props.currentId && !props.coworkActive ? " active" : ""}`}
                   onClick={() => props.onSelect(c.id)}
                   onKeyDown={(e) => e.key === "Enter" && props.onSelect(c.id)}
                   onDoubleClick={() => mine(c) && setEditing({ id: c.id, title: c.title })}

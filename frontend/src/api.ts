@@ -252,6 +252,55 @@ export interface McpServer {
   log_tail: string;
 }
 
+export type CoworkStatus = "planning" | "review" | "running" | "done" | "failed" | "stopped";
+
+export interface CoworkSummary {
+  id: string;
+  title: string;
+  status: CoworkStatus;
+  steps_done: number;
+  steps_total: number;
+  /** A tool call is waiting for the user's approval. */
+  needs_approval: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CoworkStep {
+  id: string;
+  title: string;
+  status: "pending" | "running" | "done" | "failed" | "skipped";
+  summary: string;
+}
+
+export interface CoworkActivity {
+  id: string;
+  step_id: string;
+  kind: "text" | "tool" | "notice" | "user";
+  text: string;
+  call?: ToolCall;
+}
+
+export interface CoworkFile {
+  path: string;
+  size: number;
+  modified: number;
+}
+
+export interface CoworkTask extends CoworkSummary {
+  goal: string;
+  model: string;
+  auto_start: boolean;
+  steps: CoworkStep[];
+  activity: CoworkActivity[];
+  followups: string[];
+  result: string;
+  error: string;
+  files: CoworkFile[];
+  /** Something is running on the server right now (planning or working). */
+  working: boolean;
+}
+
 export type StreamEvent =
   | { type: "start"; stream_id: string; conversation: ConversationSummary; user_message: Message | null }
   | { type: "text"; text: string }
@@ -400,6 +449,35 @@ export const api = {
     request<McpServer>("POST", `/mcp/servers/${enc(name)}/enabled`, { enabled }),
   setMcpTool: (name: string, tool: string, flags: { enabled?: boolean; auto_approve?: boolean }) =>
     request<McpServer>("PATCH", `/mcp/servers/${enc(name)}/tools/${enc(tool)}`, flags),
+
+  coworkTasks: () => request<CoworkSummary[]>("GET", "/cowork/tasks"),
+  coworkTask: (id: string) => request<CoworkTask>("GET", `/cowork/tasks/${enc(id)}`),
+  createCowork: (goal: string, files: File[], opts: { model?: string; autoStart?: boolean }) => {
+    const fd = new FormData();
+    fd.append("goal", goal);
+    fd.append("model", opts.model ?? "");
+    fd.append("auto_start", String(!!opts.autoStart));
+    files.forEach((f) => fd.append("files", f));
+    return request<CoworkTask>("POST", "/cowork/tasks", fd);
+  },
+  editCoworkPlan: (id: string, steps: string[]) => request<CoworkTask>("PUT", `/cowork/tasks/${enc(id)}/plan`, { steps }),
+  startCowork: (id: string) => request<CoworkTask>("POST", `/cowork/tasks/${enc(id)}/start`),
+  stopCowork: (id: string) => request("POST", `/cowork/tasks/${enc(id)}/stop`),
+  messageCowork: (id: string, text: string, autoStart: boolean) =>
+    request<CoworkTask>("POST", `/cowork/tasks/${enc(id)}/message`, { text, auto_start: autoStart }),
+  approveCowork: (id: string, callId: string, approved: boolean, always = false) =>
+    request("POST", `/cowork/tasks/${enc(id)}/approve`, { call_id: callId, approved, always }),
+  renameCowork: (id: string, title: string) => request<CoworkSummary>("PATCH", `/cowork/tasks/${enc(id)}`, { title }),
+  deleteCowork: (id: string) => request("DELETE", `/cowork/tasks/${enc(id)}`),
+  uploadCoworkFiles: (id: string, files: File[]) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    return request<{ added: string[]; files: CoworkFile[] }>("POST", `/cowork/tasks/${enc(id)}/files`, fd);
+  },
+  deleteCoworkFile: (id: string, path: string) =>
+    request<{ files: CoworkFile[] }>("DELETE", `/cowork/tasks/${enc(id)}/file?path=${enc(path)}`),
+  coworkFileUrl: (id: string, path: string, inline = false) =>
+    `/api/cowork/tasks/${enc(id)}/file?path=${enc(path)}${inline ? "&inline=true" : ""}`,
 };
 
 export interface ChatRequest {

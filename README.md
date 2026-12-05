@@ -58,6 +58,16 @@ See **[docs/DEPLOY.md](docs/DEPLOY.md)** for IIS setup, user management and buil
 - **Edit and resend** any of your messages, **regenerate** the last reply, and **switch models** per chat from the composer.
 - **Export** a chat as Markdown or JSON (chat menu → Export).
 
+### Cowork (new)
+
+Hand off multi-step work instead of chatting turn by turn. Open **Cowork** in the sidebar, describe the outcome you want and attach any input files:
+
+1. **Plan:** Cowork breaks the task into a checklist of steps. With "Review plan first" on (the default), you can edit, add or remove steps before anything runs.
+2. **Work:** it works through the steps in the background, using your MCP tools (you approve each call, as in chat), your knowledge base and a private **workspace** of files. Progress, tool calls and step summaries show live. You can close the window and come back. **Stop** and **Resume** at any time.
+3. **Deliver:** finished files (Word `.docx`, Markdown, CSV, HTML, …) appear under **Files** to preview or download, with a final report.
+
+Send a follow-up ("make it shorter", "add a timeline") to plan and run more steps on the same task. Each task and its files live in `cowork/` in your data folder (per user on a team server).
+
 ### MCP tools (new)
 
 Connect [Model Context Protocol](https://modelcontextprotocol.io) servers to give the assistant tools such as files, web fetch, GitHub or databases.

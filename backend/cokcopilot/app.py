@@ -24,7 +24,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, chat, config, llm, parsers, sso
+from . import __version__, chat, config, cowork, llm, parsers, sso
 from .auth import LOCAL_USER, METHOD_KEY, METHOD_SSO, SESSION_COOKIE, SESSION_DAYS, AuthError, User
 from .groups import Group, GroupError
 from .mcp_manager import MCPConfigError
@@ -1039,6 +1039,189 @@ async def mcp_tool(request: Request, name: str, tool: str, body: dict[str, Any] 
     if not rt:
         raise HTTPException(404, "server not found")
     return rt.to_dict()
+
+
+# -- cowork (multi-step background tasks) ------------------------------------------------
+
+
+def _cowork(request: Request) -> tuple[AppState, UserCtx, cowork.CoworkStore]:
+    s, ctx = S(request), C(request)
+    return s, ctx, s.cowork.store(s, ctx)
+
+
+def _cowork_task(request: Request, task_id: str):
+    s, ctx, store = _cowork(request)
+    try:
+        task = s.cowork.get(store, task_id, ctx.user.id)
+    except cowork.CoworkError:
+        task = None
+    if not task:
+        raise HTTPException(404, "task not found")
+    return s, ctx, store, task
+
+
+def _cowork_out(s: AppState, store: cowork.CoworkStore, task) -> dict[str, Any]:
+    return {**task.to_dict(), **task.summary(), "files": store.files(task.id),
+            "working": task.id in s.cowork.runs}
+
+
+def _cowork_call(fn, *args):
+    try:
+        return fn(*args)
+    except cowork.CoworkError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/cowork/tasks")
+async def cowork_list(request: Request):
+    s, ctx, store = _cowork(request)
+    return [t.summary() for t in s.cowork.list(store, ctx.user.id)]
+
+
+@app.post("/api/cowork/tasks")
+async def cowork_create(request: Request, goal: str = Form(...), model: str = Form(""),
+                        auto_start: bool = Form(False), files: list[UploadFile] = File(default=[])):
+    s, ctx, store = _cowork(request)
+    goal = goal.strip()
+    if not goal:
+        raise HTTPException(400, "Describe the task first")
+    if len(goal) > 20_000 or len(files) > 20:
+        raise HTTPException(400, "The task description or the number of files is too large")
+    task = cowork.CoworkTask(goal=goal, model=model.strip()[:200], auto_start=auto_start)
+    store.save(task)
+    try:
+        for f in files:
+            _cowork_call(store.add_file, task.id, f.filename or "file", await f.read(cowork.MAX_FILE_BYTES + 1))
+        _cowork_call(s.cowork.start, s, ctx, store, task, "plan")
+    except HTTPException:
+        store.delete(task.id)
+        raise
+    return _cowork_out(s, store, task)
+
+
+@app.get("/api/cowork/tasks/{task_id}")
+async def cowork_get(request: Request, task_id: str):
+    s, _, store, task = _cowork_task(request, task_id)
+    return _cowork_out(s, store, task)
+
+
+@app.put("/api/cowork/tasks/{task_id}/plan")
+async def cowork_edit_plan(request: Request, task_id: str, body: dict[str, Any] = Body(...)):
+    """Replace the steps that haven't started yet (only while the plan waits for review)."""
+    s, _, store, task = _cowork_task(request, task_id)
+    if task.status != cowork.REVIEW:
+        raise HTTPException(409, "the plan can only be changed before the work starts")
+    titles = [str(t).strip()[:300] for t in body.get("steps") or [] if str(t).strip()]
+    if not titles or len(titles) > 20:
+        raise HTTPException(400, "a plan needs 1 to 20 steps")
+    done = [st for st in task.steps if st.status == "done"]
+    task.steps = done + [cowork.Step(t) for t in titles]
+    if body.get("title"):
+        task.title = str(body["title"]).strip()[:80]
+    store.save(task)
+    return _cowork_out(s, store, task)
+
+
+@app.post("/api/cowork/tasks/{task_id}/start")
+async def cowork_start(request: Request, task_id: str):
+    """Approve the plan and start (or resume a stopped / failed task)."""
+    s, ctx, store, task = _cowork_task(request, task_id)
+    if task.status in cowork.ACTIVE:
+        raise HTTPException(409, "this task is already working")
+    if task.status == cowork.DONE:
+        raise HTTPException(409, "this task is finished; send a follow-up to continue it")
+    phase = "work" if task.steps else "plan"
+    _cowork_call(s.cowork.start, s, ctx, store, task, phase)
+    return _cowork_out(s, store, task)
+
+
+@app.post("/api/cowork/tasks/{task_id}/message")
+async def cowork_message(request: Request, task_id: str, body: dict[str, Any] = Body(...)):
+    """A follow-up instruction: plans extra steps for it (then runs them, if the task auto-starts)."""
+    s, ctx, store, task = _cowork_task(request, task_id)
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "empty message")
+    if task.status in cowork.ACTIVE:
+        raise HTTPException(409, "wait for the current work to finish, or stop it first")
+    task.followups.append(text[:20_000])
+    task.activity.append({"id": cowork.new_id(), "step_id": "", "kind": "user", "text": text[:20_000]})
+    # Unfinished steps from before are replaced by a plan that takes the new instruction into account.
+    task.steps = [st for st in task.steps if st.status == "done"]
+    task.auto_start = bool(body.get("auto_start", task.auto_start))
+    _cowork_call(s.cowork.start, s, ctx, store, task, "plan")
+    return _cowork_out(s, store, task)
+
+
+@app.post("/api/cowork/tasks/{task_id}/stop")
+async def cowork_stop(request: Request, task_id: str):
+    s, ctx, store, task = _cowork_task(request, task_id)
+    s.cowork.stop(task_id, ctx.user.id)
+    return {"ok": True}
+
+
+@app.post("/api/cowork/tasks/{task_id}/approve")
+async def cowork_approve(request: Request, task_id: str, body: dict[str, Any] = Body(...)):
+    s, ctx, _, _ = _cowork_task(request, task_id)
+    if not s.cowork.approve(task_id, ctx.user.id, str(body.get("call_id") or ""), bool(body.get("approved")),
+                            bool(body.get("always"))):
+        raise HTTPException(404, "no tool call is waiting for approval")
+    return {"ok": True}
+
+
+@app.patch("/api/cowork/tasks/{task_id}")
+async def cowork_rename(request: Request, task_id: str, body: dict[str, Any] = Body(...)):
+    s, _, store, task = _cowork_task(request, task_id)
+    if str(body.get("title") or "").strip():
+        task.title = str(body["title"]).strip()[:80]
+        store.save(task)
+    return task.summary()
+
+
+@app.delete("/api/cowork/tasks/{task_id}")
+async def cowork_delete(request: Request, task_id: str):
+    s, ctx, store, _ = _cowork_task(request, task_id)
+    run = s.cowork.running(task_id, ctx.user.id)
+    if run and run.job and not run.job.done():
+        run.job.cancel()
+        await asyncio.gather(run.job, return_exceptions=True)
+    store.delete(task_id)
+    return {"ok": True}
+
+
+@app.post("/api/cowork/tasks/{task_id}/files")
+async def cowork_upload(request: Request, task_id: str, files: list[UploadFile] = File(...)):
+    s, _, store, task = _cowork_task(request, task_id)
+    added = [_cowork_call(store.add_file, task.id, f.filename or "file", await f.read(cowork.MAX_FILE_BYTES + 1))
+             for f in files[:20]]
+    return {"added": added, "files": store.files(task.id)}
+
+
+@app.get("/api/cowork/tasks/{task_id}/file")
+async def cowork_download(request: Request, task_id: str, path: str, inline: bool = False):
+    _, _, store, task = _cowork_task(request, task_id)
+    p = _cowork_call(store.resolve, task.id, path)
+    if not p.is_file():
+        raise HTTPException(404, "file not found")
+    name = cowork.safe_download_name(p.name)
+    # Only plain text is shown in the browser; anything else (HTML, SVG, ...) is downloaded so it can't run here.
+    show = inline and parsers.extension(p) in ("md", "txt", "csv", "json", "log", "tsv", "py", "ts", "js", "css",
+                                                "yaml", "yml", "sql", "xml", "ini", "toml")
+    if show:
+        return PlainTextResponse(p.read_text(encoding="utf-8", errors="replace"),
+                                 headers={"X-Content-Type-Options": "nosniff"})
+    return FileResponse(p, filename=name, content_disposition_type="attachment",
+                        headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.delete("/api/cowork/tasks/{task_id}/file")
+async def cowork_delete_file(request: Request, task_id: str, path: str):
+    s, _, store, task = _cowork_task(request, task_id)
+    if task.id in s.cowork.runs:
+        raise HTTPException(409, "wait for the task to stop working first")
+    p = _cowork_call(store.resolve, task.id, path)
+    p.unlink(missing_ok=True)
+    return {"files": store.files(task.id)}
 
 
 # -- frontend ----------------------------------------------------------------------------

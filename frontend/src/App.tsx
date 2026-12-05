@@ -6,6 +6,7 @@ import type {
 import { ApiError, api, streamChat } from "./api";
 import { Login } from "./components/Login";
 import { Composer } from "./components/Composer";
+import { CoworkView } from "./components/CoworkView";
 import { AssistantMessage, UserMessage } from "./components/MessageView";
 import { Sidebar, type PanelName } from "./components/Sidebar";
 import { errorText, useToast } from "./components/ui";
@@ -121,6 +122,7 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [live, setLive] = useState<Live | null>(null);
   const [streamError, setStreamError] = useState<{ convoId: string | null; text: string } | null>(null);
   const [panel, setPanel] = useState<PanelName | null>(null);
+  const [view, setView] = useState<"chat" | "cowork">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 860);
   const [draft, setDraft] = useState({ text: "", nonce: 0 });
   // Server mode: the group whose chats the sidebar shows (null = the user's own chats).
@@ -199,6 +201,7 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const model = current ? current.model || settings?.default_model || "" : newModel || settings?.default_model || "";
 
   const newChat = useCallback(() => {
+    setView("chat");
     setCurrent(null);
     setStreamError(null);
     setNewModel("");
@@ -213,6 +216,7 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
   };
 
   const select = async (id: string) => {
+    setView("chat");
     if (window.innerWidth <= 860) setSidebarOpen(false);
     try {
       setCurrent(await api.conversation(id, spaceRef.current));
@@ -382,7 +386,7 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
       else if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault(); setSidebarOpen(true);
         setTimeout(() => document.getElementById("convo-search")?.focus(), 50);
-      } else if (e.key === "Escape" && live && !panel) stop();
+      } else if (e.key === "Escape" && live && !panel && view === "chat") stop();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -416,8 +420,14 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
         onSelect={select}
         onRename={rename}
         onDelete={remove}
+        coworkActive={view === "cowork"}
+        onCowork={() => { setView("cowork"); if (window.innerWidth <= 860) setSidebarOpen(false); }}
         onPanel={(p) => { setPanel(p); if (p === "skills") refreshSkills(); if (p === "groups") refreshGroups(); }}
       />
+      {view === "cowork" ? (
+        <CoworkView me={me} models={models} defaultModel={settings?.default_model ?? ""}
+          sidebarOpen={sidebarOpen} onOpenSidebar={() => setSidebarOpen(true)} />
+      ) : (
       <main className="main">
         <header className="topbar">
           {!sidebarOpen && (
@@ -513,6 +523,7 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
           onOpenPanel={(p) => { setPanel(p); if (p === "skills") refreshSkills(); }}
         />}
       </main>
+      )}
 
       {panel === "settings" && settings && (
         <SettingsPanel settings={settings} me={me} onClose={() => setPanel(null)}

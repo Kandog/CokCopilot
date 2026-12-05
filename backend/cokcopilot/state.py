@@ -13,6 +13,7 @@ from typing import Any
 from . import config
 from .auth import LOCAL_USER, User, UserStore
 from .chat import Stream
+from .cowork import CoworkManager
 from .groups import Group, GroupStore
 from .knowledge import KnowledgeBase, SyncResult, _is_link, watch_folder
 from .mcp_manager import MCPManager
@@ -74,6 +75,7 @@ class AppState:
     sso: SSOStore | None = None
     usage: UsageLog = field(default_factory=UsageLog)
     streams: dict[str, Stream] = field(default_factory=dict)
+    cowork: CoworkManager = field(default_factory=CoworkManager)
     last_sync: str = ""
     _memories: dict[str, MemoryStore] = field(default_factory=dict)
     _kbs: dict[str, KnowledgeBase] = field(default_factory=dict)
@@ -317,6 +319,7 @@ class AppState:
         for s in list(self.streams.values()):
             if s.task and not s.task.done():
                 s.task.cancel()
+        await self.cowork.shutdown()
         await self.mcp.stop_all()
         watchers = list(self._watchers.values())
         for t in self._tasks + watchers:
