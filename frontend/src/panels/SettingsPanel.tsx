@@ -8,6 +8,14 @@ type Tab = "connection" | "chat" | "knowledge" | "tools" | "appearance" | "gener
 
 const PREF_FIELDS = ["theme", "default_model", "rag_enabled", "memory_enabled", "mcp_enabled", "disable_thinking"] as const;
 
+const OPENAI_URL = "https://api.openai.com/v1";
+const ANTHROPIC_URL = "https://api.anthropic.com";
+const API_HINTS: Record<Settings["api_type"], string> = {
+  chat_completions: "Works with almost every provider.",
+  responses: "OpenAI's newer API. Works with OpenAI, Azure OpenAI and other providers that offer /responses.",
+  anthropic: "Claude models, straight from Anthropic. Enter an Anthropic API key and pick a Claude model below.",
+};
+
 export function SettingsPanel(props: { settings: Settings; me: Me; onClose: () => void; onSaved: (s: Settings) => void }) {
   const isAdmin = props.me.is_admin;
   const isLocal = props.me.mode === "local";
@@ -21,11 +29,22 @@ export function SettingsPanel(props: { settings: Settings; me: Me; onClose: () =
   const toast = useToast();
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((cur) => ({ ...cur, [k]: v }));
 
+  const setApiType = (api_type: Settings["api_type"]) => {
+    setTest(null);
+    setS((cur) => {
+      // Move between the two official addresses; leave a custom one alone.
+      const url = cur.base_url.trim().replace(/\/+$/, "");
+      const base_url = api_type === "anthropic" && url === OPENAI_URL ? ANTHROPIC_URL
+        : api_type !== "anthropic" && url.replace(/\/v1$/, "") === ANTHROPIC_URL ? OPENAI_URL : cur.base_url;
+      return { ...cur, api_type, base_url };
+    });
+  };
+
   const runTest = async () => {
     setTesting(true);
     setTest(null);
     try {
-      const { models } = await api.models({ base_url: s.base_url, api_key: s.api_key });
+      const { models } = await api.models({ api_type: s.api_type, base_url: s.base_url, api_key: s.api_key });
       setTest({ ok: true, text: `Connected — ${models.length} models available.`, models });
     } catch (e) {
       setTest({ ok: false, text: errorText(e) });
@@ -85,10 +104,22 @@ export function SettingsPanel(props: { settings: Settings; me: Me; onClose: () =
       {tab === "connection" && (
         <>
           <div className="field">
+            <label htmlFor="api_type">API type</label>
+            <select id="api_type" className="select" value={s.api_type}
+              onChange={(e) => setApiType(e.target.value as Settings["api_type"])}>
+              <option value="chat_completions">OpenAI Compatible (Chat Completions)</option>
+              <option value="responses">OpenAI Responses</option>
+              <option value="anthropic">Anthropic (Claude)</option>
+            </select>
+            <span className="hint">{API_HINTS[s.api_type]}</span>
+          </div>
+          <div className="field">
             <label htmlFor="base_url">Base URL</label>
             <input id="base_url" className="input" value={s.base_url} onChange={(e) => set("base_url", e.target.value)}
-              placeholder="https://api.openai.com/v1" />
-            <span className="hint">Any OpenAI-compatible API: OpenAI, Azure, OpenRouter, Ollama, LM Studio, vLLM…</span>
+              placeholder={s.api_type === "anthropic" ? ANTHROPIC_URL : OPENAI_URL} />
+            {s.api_type === "chat_completions" && (
+              <span className="hint">Any OpenAI-compatible API: OpenAI, Azure, OpenRouter, Ollama, LM Studio, vLLM…</span>
+            )}
           </div>
           <div className="field">
             <label htmlFor="api_key">API key</label>
@@ -117,9 +148,12 @@ export function SettingsPanel(props: { settings: Settings; me: Me; onClose: () =
             </div>
             <div className="field">
               <label htmlFor="embedding_model">Embedding model</label>
-              <input id="embedding_model" className="input" value={s.embedding_model}
+              <input id="embedding_model" className="input" value={s.embedding_model} disabled={s.api_type === "anthropic"}
                 onChange={(e) => set("embedding_model", e.target.value)} />
-              <span className="hint">Used for the knowledge base. Falls back to local keyword search if unavailable.</span>
+              <span className="hint">
+                {s.api_type === "anthropic" ? "Anthropic has no embeddings, so the knowledge base uses local keyword search."
+                  : "Used for the knowledge base. Falls back to local keyword search if unavailable."}
+              </span>
             </div>
           </div>
         </>
@@ -132,6 +166,9 @@ export function SettingsPanel(props: { settings: Settings; me: Me; onClose: () =
             <textarea id="system_prompt" className="textarea" value={s.system_prompt}
               onChange={(e) => set("system_prompt", e.target.value)} />
           </div>
+          {s.api_type === "anthropic" && (
+            <span className="hint">Temperature and Top-P aren't used with Anthropic, which no longer accepts them.</span>
+          )}
           <div className="grid-2">
             <div className="field">
               <label htmlFor="temperature">Temperature ({s.temperature.toFixed(2)})</label>

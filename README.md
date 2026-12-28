@@ -1,6 +1,6 @@
 # CokCopilot
 
-A Copilot-style AI chat app for any OpenAI-compatible API, with MCP tools, knowledge bases, long-term memory and reusable skills. Use it on your own computer, or run it as a server for a team.
+A Copilot-style AI chat app for any OpenAI-compatible API (Chat Completions or OpenAI Responses) or Anthropic's Claude API, with MCP tools, knowledge bases, long-term memory and reusable skills. Use it on your own computer, or run it as a server for a team.
 
 | Part | Folder | What it is |
 |---|---|---|
@@ -56,6 +56,7 @@ See **[docs/DEPLOY.md](docs/DEPLOY.md)** for IIS setup, user management and buil
 - **Streaming replies** with a Stop button (Esc). Markdown, tables, and syntax-highlighted code with a Copy button.
 - **Attachments:** paste, drag-and-drop or pick images (sent to vision models) and documents (PDF, DOCX, TXT, MD, CSV, JSON, XML, HTML). Documents are read locally.
 - **Edit and resend** any of your messages, **regenerate** the last reply, and **switch models** per chat from the composer.
+- **Clean up chats:** delete one from its menu, or use the checklist button next to search to delete several or all of them.
 - **Export** a chat as Markdown or JSON (chat menu → Export).
 
 ### Cowork (new)

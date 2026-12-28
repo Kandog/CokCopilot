@@ -368,6 +368,33 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
     }
   };
 
+  /** Deletes several chats after asking; true once done, so the sidebar can leave selection mode. */
+  const removeMany = async (ids: string[], all: boolean): Promise<boolean> => {
+    const chosen = new Set(ids);
+    const others = conversations.filter((c) => chosen.has(c.id) && c.group_id && c.user_id !== me.id).length;
+    const what = ids.length === 1 ? "1 chat" : `${ids.length} chats`;
+    const where = !group ? "" : all ? ` you started in ${group.name}` : ` in ${group.name}`;
+    if (!confirm(`Delete ${all && ids.length > 1 ? "all " : ""}${what}${where}?`
+      + (others ? ` ${others} of them ${others === 1 ? "was" : "were"} started by other people.` : "")
+      + `${group ? " Everyone in the group loses them." : ""} This can't be undone.`)) return false;
+    try {
+      const { deleted, skipped } = await api.deleteConversations(ids, space);
+      const gone = new Set(deleted);
+      setConversations((list) => list.filter((c) => !gone.has(c.id)));
+      if (currentRef.current && gone.has(currentRef.current.id)) {
+        setCurrent(null);
+        setStreamError(null);
+        setNewModel("");
+      }
+      if (skipped.length) toast(`Deleted ${deleted.length}, couldn't delete ${skipped.length}: ${skipped[0].reason}`, true);
+      else toast(`Deleted ${deleted.length} chat${deleted.length === 1 ? "" : "s"}`);
+      return true;
+    } catch (e) {
+      toast(errorText(e), true);
+      return false;
+    }
+  };
+
   const toggleServer = async (name: string, enabled: boolean) => {
     try {
       await api.setMcpEnabled(name, enabled);
@@ -420,6 +447,7 @@ function App({ me, onLogout }: { me: Me; onLogout: () => void }) {
         onSelect={select}
         onRename={rename}
         onDelete={remove}
+        onDeleteMany={removeMany}
         coworkActive={view === "cowork"}
         onCowork={() => { setView("cowork"); if (window.innerWidth <= 860) setSidebarOpen(false); }}
         onPanel={(p) => { setPanel(p); if (p === "skills") refreshSkills(); if (p === "groups") refreshGroups(); }}

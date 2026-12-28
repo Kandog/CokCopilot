@@ -6,7 +6,7 @@
 |------|-----------|
 | **Conversation** | A single chat session with its own message history, system prompt, model selection, and title. Persisted locally. |
 | **Message** | A single turn in a conversation — either from the user or the AI. Contains text, optional attached files, and metadata. |
-| **Provider** | An OpenAI-compatible API endpoint defined by a base URL and API key. |
+| **Provider** | A model API endpoint defined by a base URL, API key and **API type** (Chat Completions, OpenAI Responses or Anthropic Messages). |
 | **Model** | A specific AI model available at a provider, identified by model ID (e.g. `gpt-4o`, `llama3`). |
 | **System Prompt** | Instructions that define the AI's behavior for a conversation. Has a global default (Settings) and per-conversation override. |
 | **Streaming** | Real-time token-by-token delivery of AI responses via Server-Sent Events (SSE). |
@@ -16,7 +16,7 @@
 
 ## Key Concepts
 
-- **Single Provider Model**: The app communicates with one OpenAI-compatible endpoint at a time. Users configure this in Settings.
+- **Single Provider Model**: The app communicates with one provider at a time. Users configure this in Settings.
 - **Conversation Isolation**: Each conversation stores its own system prompt, model selection, and message history independently.
 - **File Handling Split**: Images → base64 inline (provider handles). Documents → local text extraction → injected as prompt context.
 - **Local-First**: All data (conversations, settings, API keys) stored locally. No cloud sync, no telemetry.

@@ -1,14 +1,22 @@
-"""OpenAI-compatible API client (async, httpx) with SSE streaming and tool calls."""
+"""Model API client with streaming and tool calls.
+
+Speaks Chat Completions, or the API ``settings.api_type`` names: OpenAI Responses (see ``responses.py``)
+or Anthropic Messages (see ``claude.py``).
+Callers always use Chat Completions shapes.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
 
-from .models import Message, Settings
+from . import responses
+from .models import API_ANTHROPIC, API_RESPONSES, Message, Settings
 
 # Request fields that ask reasoning models to skip their thinking phase. There's
 # no single standard, so we send the common ones and retry without them if a
@@ -25,8 +33,15 @@ class LLMError(Exception):
     pass
 
 
+async def _claude():
+    """The ``claude`` module, loaded on first use: importing Anthropic's SDK takes seconds."""
+    return await asyncio.to_thread(importlib.import_module, f"{__package__}.claude")
+
+
 # Base URLs that rejected ``stream_options`` (token usage in streams); not asked again this run.
 _NO_STREAM_USAGE: set[str] = set()
+# (base URL, model) -> the optional Responses settings that worked after a refusal; reused this run.
+_RESPONSES_ACCEPTED: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def build_messages(settings: Settings, system_prompt: str, messages: list[Message]) -> list[dict[str, Any]]:
@@ -142,14 +157,31 @@ async def stream_completion(
     model: str,
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
+    allow_tools: bool = True,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream one completion.
+
+    ``allow_tools=False`` asks for an answer without calling any of ``tools`` (the last round of a tool loop).
 
     Yields ``{"type": "text", "text": ...}`` for content, an optional
     ``{"type": "notice", "text": ...}``, and finally
     ``{"type": "end", "tool_calls": [...]}`` where each tool call is
     ``{"id", "name", "arguments"}`` (arguments is the raw JSON string).
+    The end event may have ``extra``: keys to add to the assistant message that repeats these tool calls.
     """
+    if settings.api_type == API_ANTHROPIC:
+        claude = await _claude()
+        request = claude.build_request(settings, model, messages, tools, allow_tools)
+        with claude.readable_errors(settings):
+            async for event in claude.stream(settings, request):
+                yield event
+        return
+    if not allow_tools:
+        tools = None
+    if settings.api_type == API_RESPONSES:
+        async for event in _stream_responses(settings, model, messages, tools):
+            yield event
+        return
     extra: dict[str, Any] = {"tools": tools} if tools else {}
     attempts = [_payload(settings, model, messages, True, **extra)]
     if settings.disable_thinking:
@@ -237,8 +269,111 @@ async def _read_stream(resp: httpx.Response, filter_think: bool) -> AsyncIterato
     yield {"type": "end", "tool_calls": [calls[k] for k in sorted(calls) if calls[k]["name"]], "usage": usage}
 
 
+def _apply_accepted(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
+    """Leave out (or lower) the optional settings this model has already refused."""
+    accepted = _RESPONSES_ACCEPTED.get((settings.base_url, payload["model"]))
+    if accepted is None:
+        return payload
+    out = {k: v for k, v in payload.items() if k not in responses.OPTIONAL_PARAMS or k in accepted}
+    if "reasoning" in out:
+        out["reasoning"] = accepted["reasoning"]
+    return out
+
+
+def _adjust(settings: Settings, payload: dict[str, Any], resp: httpx.Response, body: str) -> dict[str, Any] | None:
+    """A payload to retry with after an error about an optional setting, or None."""
+    fixed = responses.adjust(payload, body) if resp.status_code in (400, 422) else None
+    if fixed:
+        accepted = {k: fixed[k] for k in responses.OPTIONAL_PARAMS if k in fixed}
+        if not settings.disable_thinking:
+            # Not sent, so not refused: a later request with "Disable thinking" on may still try it.
+            accepted["reasoning"] = {"effort": responses.LOW_EFFORTS[0]}
+        _RESPONSES_ACCEPTED[(settings.base_url, payload["model"])] = accepted
+    return fixed
+
+
+async def _stream_responses(
+    settings: Settings,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+) -> AsyncIterator[dict[str, Any]]:
+    payload = _apply_accepted(settings, responses.build_payload(settings, model, messages, True, tools))
+    timeout = httpx.Timeout(connect=10, read=180, write=30, pool=10)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        while True:
+            async with client.stream(
+                "POST", _endpoint(settings, "responses"), headers=_headers(settings), json=payload
+            ) as resp:
+                if resp.status_code >= 400:
+                    body = (await resp.aread()).decode("utf-8", errors="replace")
+                    fixed = _adjust(settings, payload, resp, body)
+                    if fixed:
+                        payload = fixed
+                        continue
+                    if resp.status_code in (400, 404, 422) and "tools" in payload:
+                        # Models without tool support: answer without tools rather than failing.
+                        payload = {k: v for k, v in payload.items() if k != "tools"}
+                        continue
+                    error = _describe(resp, body)
+                    if resp.status_code in (404, 405) and "model" not in body.lower():
+                        error += ("\nThis provider may not support the Responses API. "
+                                  "Try the OpenAI Compatible API type in Settings.")
+                    raise LLMError(error)
+                if tools and "tools" not in payload:
+                    yield {"type": "notice", "text": "This model doesn't accept tools, so MCP tools were skipped."}
+                async for event in _read_responses_stream(resp, settings.disable_thinking):
+                    yield event
+                return
+
+
+async def _read_responses_stream(resp: httpx.Response, filter_think: bool) -> AsyncIterator[dict[str, Any]]:
+    think = ThinkTagFilter() if filter_think else None
+    calls: list[dict[str, str]] = []
+    usage: dict[str, Any] | None = None
+    cut_off = False
+    async for line in resp.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        try:
+            data = json.loads(line[5:])
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        kind = data.get("type")
+        if kind in ("response.output_text.delta", "response.refusal.delta"):
+            delta = data.get("delta") or ""
+            text = think.feed(delta) if think else delta
+            if text:
+                yield {"type": "text", "text": text}
+        elif kind == "response.output_item.done":
+            call = responses.tool_call(data.get("item") or {})
+            if call:
+                calls.append(call)
+        elif kind in ("response.completed", "response.incomplete"):
+            response = data.get("response") or {}
+            usage = responses.usage(response)
+            cut_off = (response.get("incomplete_details") or {}).get("reason") == "max_output_tokens"
+            break
+        elif kind in ("response.failed", "error"):
+            err = (data.get("response") or {}).get("error") or data.get("error") or data
+            raise LLMError((err.get("message") if isinstance(err, dict) else str(err)) or "the provider reported an error")
+    if think:
+        tail = think.flush()
+        if tail:
+            yield {"type": "text", "text": tail}
+    if cut_off:
+        yield {"type": "notice", "text": "The reply reached the Max tokens limit in Settings, so it may be cut off."}
+    yield {"type": "end", "tool_calls": calls, "usage": usage}
+
+
 async def fetch_models(settings: Settings) -> list[str]:
     """Model ids from /models; raises LLMError with a readable reason on failure."""
+    if settings.api_type == API_ANTHROPIC:
+        claude = await _claude()
+        with claude.readable_errors(settings):
+            return sorted(await claude.models(settings))
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(_endpoint(settings, "models"), headers=_headers(settings))
@@ -257,6 +392,8 @@ async def embed_texts(settings: Settings, texts: list[str]) -> list[list[float]]
     """Embeddings from /embeddings, or None if unavailable (callers fall back)."""
     if not texts:
         return []
+    if settings.api_type == API_ANTHROPIC:
+        return None  # Anthropic has no embeddings endpoint
     payload = {"model": settings.embedding_model or "text-embedding-3-small", "input": texts}
     try:
         async with httpx.AsyncClient(timeout=30) as client:
@@ -284,6 +421,22 @@ async def chat_complete(
 
     ``on_usage(reported_usage, prompt_text, completion_text)`` is called after a successful call.
     """
+    if settings.api_type == API_ANTHROPIC:
+        claude = await _claude()
+        # Thinking counts towards max_tokens, so a small limit could leave no room for the answer.
+        request = claude.build_request(settings, model, build_messages(settings, system_prompt, messages))
+        request["max_tokens"] = max(max_tokens, 2048)
+        try:
+            with claude.readable_errors(settings):
+                content, usage = await claude.complete(settings, request, timeout)
+        except LLMError:
+            return None
+        if on_usage:
+            on_usage(usage, json.dumps(request["messages"], ensure_ascii=False), content)
+        return content
+    if settings.api_type == API_RESPONSES:
+        return await _complete_responses(settings, model, build_messages(settings, system_prompt, messages),
+                                         temperature, max_tokens, timeout, on_usage)
     base = _payload(settings, model, build_messages(settings, system_prompt, messages), False)
     base.update(temperature=temperature, max_tokens=max_tokens)
     base.pop("top_p", None)
@@ -307,3 +460,36 @@ async def chat_complete(
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         return None
     return None
+
+
+async def _complete_responses(
+    settings: Settings,
+    model: str,
+    messages: list[dict[str, Any]],
+    temperature: float,
+    max_tokens: int,
+    timeout: float,
+    on_usage: Callable[[dict[str, Any] | None, str, str], None] | None,
+) -> str | None:
+    payload = responses.build_payload(settings, model, messages, False)
+    # Reasoning counts towards this limit, so a small one could leave no room for the answer.
+    payload.update(temperature=temperature, max_output_tokens=max(max_tokens, 2048))
+    payload.pop("top_p", None)
+    payload = _apply_accepted(settings, payload)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            while True:
+                resp = await client.post(_endpoint(settings, "responses"), headers=_headers(settings), json=payload)
+                if resp.status_code < 400:
+                    break
+                fixed = responses.adjust(payload, resp.text) if resp.status_code in (400, 422) else None
+                if not fixed:
+                    return None
+                payload = fixed
+        body = resp.json()
+        content = responses.output_text(body)
+        if on_usage:
+            on_usage(responses.usage(body), json.dumps(messages, ensure_ascii=False), content)
+        return strip_think_tags(content).strip() if settings.disable_thinking else content
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return None

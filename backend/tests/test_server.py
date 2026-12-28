@@ -344,3 +344,58 @@ def test_new_group_chat_is_saved_in_the_group(data, monkeypatch):
         chats = c.get(f"/api/conversations?group_id={gid}", headers=hb).json()
         assert [(x["title"], x["user_name"], x["group_id"]) for x in chats] == [("hello group", "Cy", gid)]
         assert c.get("/api/conversations", headers=hc).json() == []  # not among Cy's personal chats
+
+
+def test_delete_several_chats(data, monkeypatch):
+    from cokcopilot.chat import Stream
+    from cokcopilot.models import Conversation
+
+    with client("local", monkeypatch, base="http://127.0.0.1:8765") as c:
+        convos = [Conversation(title=f"c{i}") for i in range(4)]
+        for x in convos:
+            config.save_conversation(x)
+        ids = [x.id for x in convos]
+
+        class Running:
+            def done(self):
+                return False
+
+            def cancel(self):
+                pass
+
+        # c2's reply is still being written; c3's is saved and only memory is left to update.
+        streams = c.app.state.cok.streams
+        streams["s2"] = Stream("s2", ids[2], task=Running())
+        streams["s3"] = Stream("s3", ids[3], task=Running(), saved=True)
+        r = c.post("/api/conversations/delete", json={"ids": [ids[0], ids[0], ids[2], ids[3], "gone", "../config"]}).json()
+        streams.clear()
+        assert r["deleted"] == [ids[0], ids[3], "gone", "../config"]  # missing ones count as deleted
+        assert [s["id"] for s in r["skipped"]] == [ids[2]]
+        assert (data / "config.json").exists()
+        assert {x["id"] for x in c.get("/api/conversations").json()} == {ids[1], ids[2]}
+        assert c.post("/api/conversations/delete", json={}).status_code == 422
+
+
+def test_delete_several_group_chats_respects_authors(data, monkeypatch):
+    from cokcopilot.models import Conversation
+
+    store = UserStore()
+    bob, bob_key = store.add("Bob", "admin")
+    cy, cy_key = store.add("Cy")
+    _, dee_key = store.add("Dee")
+    hb, hc, hd = ({"Authorization": f"Bearer {k}"} for k in (bob_key, cy_key, dee_key))
+    with client("server", monkeypatch) as c:
+        gid = c.post("/api/groups", json={"name": "G"}, headers=hb).json()["id"]
+        c.post(f"/api/groups/{gid}/invites", json={"name": "Cy"}, headers=hb)
+        c.post(f"/api/groups/{gid}/respond", json={"accept": True}, headers=hc)
+        ids = []
+        for u in (bob, cy, cy):
+            x = Conversation(group_id=gid, user_id=u.id, user_name=u.name)
+            config.save_conversation(x, data / "groups" / gid / "conversations")
+            ids.append(x.id)
+        url = f"/api/conversations/delete?group_id={gid}"
+        assert c.post(url, json={"ids": ids}, headers=hd).status_code == 404  # not a member
+        r = c.post(url, json={"ids": ids[:2]}, headers=hc).json()  # Cy can't delete Bob's
+        assert r["deleted"] == [ids[1]] and r["skipped"][0]["id"] == ids[0] and "Bob" in r["skipped"][0]["reason"]
+        r = c.post(url, json={"ids": [ids[0], ids[2]]}, headers=hb).json()  # the owner can delete anyone's
+        assert r["deleted"] == [ids[0], ids[2]] and r["skipped"] == []

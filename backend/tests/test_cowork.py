@@ -29,7 +29,7 @@ def local(tmp_path, monkeypatch):
                                                  "memory_enabled": False, "mcp_enabled": False})
     monkeypatch.delenv("COKCOPILOT_MODE", raising=False)
 
-    async def fake_stream(settings, model, messages, tools=None):
+    async def fake_stream(settings, model, messages, tools=None, allow_tools=True):
         system = messages[0]["content"]
         if "Reply with JSON only" in system:
             yield {"type": "text", "text": '```json\n{"title": "Notes summary", "steps": ["Read the notes", "Write the summary"]}\n```'}

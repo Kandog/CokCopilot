@@ -10,12 +10,15 @@
 | Provider | Base URL |
 |---|---|
 | OpenAI | `https://api.openai.com/v1` |
+| Anthropic (API type: Anthropic) | `https://api.anthropic.com` |
 | OpenRouter | `https://openrouter.ai/api/v1` |
 | Azure OpenAI | `https://{resource}.openai.azure.com/openai/v1` |
 | Ollama (local) | `http://localhost:11434/v1` |
 | LM Studio (local) | `http://localhost:1234/v1` |
 
 For local servers, leave the API key empty.
+
+**API type** (Settings → Connection) picks how the provider is called. **OpenAI Compatible** (Chat Completions) works with almost every provider. **OpenAI Responses** uses OpenAI's newer `/responses` endpoint; choose it for OpenAI, Azure OpenAI or another provider that offers it. **Anthropic (Claude)** calls Anthropic's Messages API directly with an Anthropic API key; the knowledge base then uses local keyword search, because Anthropic has no embeddings, and Temperature and Top-P are ignored.
 
 ## Troubleshooting
 

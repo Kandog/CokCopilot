@@ -431,14 +431,17 @@ class CoworkManager:
         return task.model or ctx.settings.default_model
 
     async def _complete(self, state: AppState, ctx: UserCtx, run: Run, messages: list[dict[str, Any]],
-                        tools: list[dict[str, Any]] | None, on_text, usage: Usage) -> tuple[str, list[dict[str, str]]]:
-        """One streamed model call; returns its text and tool calls."""
+                        tools: list[dict[str, Any]] | None, on_text, usage: Usage,
+                        allow_tools: bool = True) -> tuple[str, list[dict[str, str]], dict[str, Any]]:
+        """One streamed model call; returns its text, tool calls and extra keys for the assistant message."""
+        extra: dict[str, Any] = {}
         parts: list[str] = []
         calls: list[dict[str, str]] = []
         reported = None
         started = False
         try:
-            async for ev in llm.stream_completion(ctx.settings, self._model(ctx, run.task), messages, tools):
+            async for ev in llm.stream_completion(ctx.settings, self._model(ctx, run.task), messages, tools,
+                                                  allow_tools=allow_tools):
                 started = True
                 if ev["type"] == "text":
                     parts.append(ev["text"])
@@ -447,12 +450,12 @@ class CoworkManager:
                 elif ev["type"] == "notice":
                     self._note(run, ev["text"])
                 elif ev["type"] == "end":
-                    calls, reported = ev["tool_calls"], ev.get("usage")
+                    calls, reported, extra = ev["tool_calls"], ev.get("usage"), ev.get("extra") or {}
         finally:
             if started:
                 usage.add(reported, json.dumps(messages, ensure_ascii=False),
                           "".join(parts) + "".join(c["arguments"] for c in calls))
-        return "".join(parts), calls
+        return "".join(parts), calls, extra
 
     def _record_usage(self, state: AppState, ctx: UserCtx, run: Run, usage: Usage, tool_calls: int, error: bool) -> None:
         state.usage.record(ctx.user.id, ctx.user.name, self._model(ctx, run.task), usage,
@@ -491,8 +494,8 @@ class CoworkManager:
         usage = Usage()
         error = True
         try:
-            text, _ = await self._complete(state, ctx, run, [{"role": "system", "content": system},
-                                                             {"role": "user", "content": user}], None, None, usage)
+            text, *_ = await self._complete(state, ctx, run, [{"role": "system", "content": system},
+                                                              {"role": "user", "content": user}], None, None, usage)
             error = False
         finally:
             self._record_usage(state, ctx, run, usage, 0, error)
@@ -562,8 +565,8 @@ class CoworkManager:
                                           {"role": "user", "content": f"Do step {idx + 1}: {step.title}"}]
         last_text = ""
         for round_no in range(MAX_ROUNDS_PER_STEP + 1):
-            offer = tools if round_no < MAX_ROUNDS_PER_STEP else None
-            if offer is None:
+            allow_tools = round_no < MAX_ROUNDS_PER_STEP
+            if not allow_tools:
                 messages.append({"role": "user", "content": "You have used all tool calls for this step. "
                                                             "Summarize what you did and found."})
             item = self._log(run, "text", step.id)
@@ -571,7 +574,7 @@ class CoworkManager:
             def on_text(t: str, item=item) -> None:
                 item["text"] += t
 
-            text, calls = await self._complete(state, ctx, run, messages, offer, on_text, usage)
+            text, calls, extra = await self._complete(state, ctx, run, messages, tools, on_text, usage, allow_tools)
             text = text.strip()
             if not item["text"].strip():
                 task.activity.remove(item)
@@ -583,7 +586,7 @@ class CoworkManager:
                 c["id"] = c["id"] or f"call_{new_id()}"
             messages.append({"role": "assistant", "content": text or None, "tool_calls": [
                 {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
-                for c in calls]})
+                for c in calls], **extra})
             for c in calls:
                 n_calls[0] += 1
                 result = await self._tool(state, ctx, run, step.id, c, mapping)
@@ -662,8 +665,8 @@ class CoworkManager:
         def on_text(t: str) -> None:
             task.result += t
 
-        text, _ = await self._complete(state, ctx, run, [{"role": "system", "content": system},
-                                                         {"role": "user", "content": user}], None, on_text, usage)
+        text, *_ = await self._complete(state, ctx, run, [{"role": "system", "content": system},
+                                                          {"role": "user", "content": user}], None, on_text, usage)
         task.result = text.strip()
 
 

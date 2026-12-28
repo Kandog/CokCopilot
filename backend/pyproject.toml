@@ -13,6 +13,7 @@ dependencies = [
     "python-multipart>=0.0.12",
     "watchfiles>=0.24",
     "send2trash>=1.8",
+    "anthropic>=2.0",
 ]
 
 [project.optional-dependencies]

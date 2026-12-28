@@ -40,6 +40,8 @@ class Stream:
     group_id: str = ""
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     task: asyncio.Task | None = None
+    # The reply is in the conversation file; the task may still be updating memory.
+    saved: bool = False
     approvals: dict[str, asyncio.Future] = field(default_factory=dict)
 
     def emit(self, event: dict[str, Any]) -> None:
@@ -218,15 +220,17 @@ async def run_reply(state: AppState, ctx: UserCtx, stream: Stream, convo: Conver
             sources = rag.SourcesFilter() if plan.hits else None
             max_rounds = max(1, settings.mcp_max_tool_rounds) if use_tools else 1
             for round_no in range(max_rounds + 1):
-                offer = tools if (use_tools and round_no < max_rounds) else None
                 if answer and not answer[-1].endswith("\n"):
                     text("\n\n")
                 calls: list[dict[str, str]] = []
+                extra: dict[str, Any] = {}
                 round_text: list[str] = []
                 reported: dict[str, Any] | None = None
                 started = False
                 try:
-                    async for ev in llm.stream_completion(settings, model, api_messages, offer):
+                    async for ev in llm.stream_completion(
+                            settings, model, api_messages, tools if use_tools else None,
+                            allow_tools=round_no < max_rounds):
                         started = True
                         if ev["type"] == "text":
                             t = sources.feed(ev["text"]) if sources else ev["text"]
@@ -237,6 +241,7 @@ async def run_reply(state: AppState, ctx: UserCtx, stream: Stream, convo: Conver
                         elif ev["type"] == "end":
                             calls = ev["tool_calls"]
                             reported = ev.get("usage")
+                            extra = ev.get("extra") or {}
                 finally:
                     # Count this round even if it was stopped part-way (the provider still bills it).
                     if started:
@@ -258,6 +263,7 @@ async def run_reply(state: AppState, ctx: UserCtx, stream: Stream, convo: Conver
                     "tool_calls": [{"id": c["id"], "type": "function",
                                     "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
                                    for c in calls],
+                    **extra,
                 })
                 for c in calls:
                     result = await _run_tool(state, ctx, stream, c, mapping, records)
@@ -284,6 +290,7 @@ async def run_reply(state: AppState, ctx: UserCtx, stream: Stream, convo: Conver
             fresh.updated_at = now_iso()
             config.save_conversation(fresh, ctx.convos_dir)
             convo = fresh
+        stream.saved = True
         state.usage.record(ctx.user.id, ctx.user.name, model, usage, group_id=ctx.group.id if ctx.group else "",
                            tool_calls=len(records), error=bool(error))
         if error:

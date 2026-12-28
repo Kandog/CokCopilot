@@ -11,6 +11,8 @@ backend/                 Python (FastAPI) — run with `uv`
     groups.py            groups: owners, members, invitations (groups.json)
     chat.py              one reply: prompt planning, streaming, MCP tool loop, approvals
     llm.py               OpenAI-compatible client (SSE streaming, tool calls, embeddings)
+    claude.py            Anthropic Messages API (Claude), through the official SDK
+    responses.py         OpenAI Responses API: converts to and from the Chat Completions shapes
     mcp_manager.py       MCP servers: connect (stdio/http/sse), list and call tools, mcp.json
     knowledge.py         knowledge base: folder sync, chunking, embeddings, retrieval, watcher
     rag.py               knowledge-only prompt, hidden SOURCES line, References footer

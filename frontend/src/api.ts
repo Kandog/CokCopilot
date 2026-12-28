@@ -42,6 +42,8 @@ export interface Conversation extends Omit<ConversationSummary, "message_count">
 }
 
 export interface Settings {
+  /** Which API the provider is called with: /chat/completions or OpenAI's /responses, or Anthropic's /v1/messages. */
+  api_type: "chat_completions" | "responses" | "anthropic";
   base_url: string;
   api_key: string;
   default_model: string;
@@ -389,6 +391,9 @@ export const api = {
     request<ConversationSummary>("PATCH", `/conversations/${enc(id)}${inGroup(groupId, "?")}`, patch),
   deleteConversation: (id: string, groupId?: string | null) =>
     request("DELETE", `/conversations/${enc(id)}${inGroup(groupId, "?")}`),
+  deleteConversations: (ids: string[], groupId?: string | null) =>
+    request<{ deleted: string[]; skipped: { id: string; reason: string }[] }>(
+      "POST", `/conversations/delete${inGroup(groupId, "?")}`, { ids }),
   exportUrl: (id: string, format: "md" | "json", groupId?: string | null) =>
     `/api/conversations/${enc(id)}/export?format=${format}${inGroup(groupId, "&")}`,
 

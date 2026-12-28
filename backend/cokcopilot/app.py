@@ -508,7 +508,7 @@ async def put_settings(request: Request, body: dict[str, Any] = Body(...)):
 async def list_models(request: Request, body: dict[str, Any] | None = Body(None)):
     """Models at the configured endpoint, or (admins) at the one in ``body`` — Test Connection."""
     s = S(request)
-    overrides = {k: v for k, v in (body or {}).items() if k in ("base_url", "api_key") and v}
+    overrides = {k: v for k, v in (body or {}).items() if k in ("api_type", "base_url", "api_key") and v}
     if overrides and not U(request).is_admin:
         raise HTTPException(403, "only an admin can test other connections")
     settings = Settings.from_dict({**s.settings.to_dict(), **overrides})
@@ -583,6 +583,36 @@ async def delete_conversation(request: Request, convo_id: str, group_id: str | N
     _check_author(ctx, _convo_or_404(ctx, convo_id), owner_too=True)
     config.delete_conversation(convo_id, ctx.convos_dir)
     return {"ok": True}
+
+
+class DeleteConversations(BaseModel):
+    ids: list[str]
+
+
+@app.post("/api/conversations/delete")
+async def delete_conversations(request: Request, body: DeleteConversations, group_id: str | None = None):
+    """Delete several chats. Ones that can't be deleted are skipped, with the reason, rather than failing the rest."""
+    ctx = _ctx_in(request, group_id)
+    # A reply still being written would save its chat again.
+    writing = {st.conversation_id for st in S(request).streams.values()
+               if st.task and not st.task.done() and not st.saved}
+    deleted: list[str] = []
+    skipped: list[dict[str, str]] = []
+    for convo_id in dict.fromkeys(body.ids):
+        try:
+            if convo_id in writing:
+                raise HTTPException(409, "a reply is still being written")
+            _check_author(ctx, _convo_or_404(ctx, convo_id), owner_too=True)
+            config.delete_conversation(convo_id, ctx.convos_dir)
+        except HTTPException as e:
+            if e.status_code != 404:  # 404: already gone, e.g. deleted in another window
+                skipped.append({"id": convo_id, "reason": str(e.detail)})
+                continue
+        except OSError as e:
+            skipped.append({"id": convo_id, "reason": e.strerror or str(e)})
+            continue
+        deleted.append(convo_id)
+    return {"deleted": deleted, "skipped": skipped}
 
 
 @app.get("/api/conversations/{convo_id}/export")

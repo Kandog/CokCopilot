@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  BarChart3, BookOpen, Brain, Briefcase, Download, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plug, Search, Settings, Sparkles, SquarePen,
-  Trash2, Users, UsersRound,
+  BarChart3, BookOpen, Brain, Briefcase, Download, ListChecks, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plug, Search, Settings, Sparkles, SquarePen,
+  Trash2, Users, UsersRound, X,
 } from "lucide-react";
 import type { ConversationSummary, Group, Me } from "../api";
 import { api } from "../api";
@@ -87,6 +87,8 @@ export function Sidebar(props: {
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  /** Deletes several chats (`all`: "Delete all" was used); resolves to false if cancelled or failed. */
+  onDeleteMany: (ids: string[], all: boolean) => Promise<boolean>;
   onPanel: (p: PanelName) => void;
   /** Cowork: hand off multi-step tasks that run in the background. */
   coworkActive: boolean;
@@ -94,6 +96,10 @@ export function Sidebar(props: {
 }) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  // Selection mode: the chats ticked for deletion, or null when off.
+  const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  useEffect(() => setPicked(null), [props.space]);
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -111,6 +117,35 @@ export function Sidebar(props: {
   const server = props.me?.mode === "server";
   const group = props.groups.find((g) => g.id === props.space) ?? null;
   const mine = (c: ConversationSummary) => !c.group_id || c.user_id === props.me?.id;
+  const canDelete = (c: ConversationSummary) => mine(c) || !!group?.is_owner;
+  // A chat whose reply is still being written can't be deleted yet.
+  const selectable = (c: ConversationSummary) => canDelete(c) && c.id !== props.liveId;
+
+  const shown = groups.flatMap(([, items]) => items).filter(selectable);
+  const allShownPicked = !!picked && shown.length > 0 && shown.every((c) => picked.has(c.id));
+  // Chats can disappear while picking (deleted elsewhere), so count only the ones still there.
+  const pickedIds = picked ? props.conversations.filter((c) => picked.has(c.id) && selectable(c)).map((c) => c.id) : [];
+  // "Delete all" ignores the search box, and in a group covers only the chats the user started.
+  const allIds = props.conversations.filter((c) => mine(c) && selectable(c)).map((c) => c.id);
+
+  const toggle = (id: string) => setPicked((cur) => {
+    const next = new Set(cur);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  const toggleAllShown = () => setPicked((cur) => {
+    const next = new Set(cur);
+    for (const c of shown) allShownPicked ? next.delete(c.id) : next.add(c.id);
+    return next;
+  });
+  const deleteMany = async (ids: string[], all: boolean) => {
+    setDeleting(true);
+    try {
+      if (await props.onDeleteMany(ids, all)) setPicked(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const commit = () => {
     if (editing && editing.title.trim()) props.onRename(editing.id, editing.title.trim());
@@ -145,10 +180,40 @@ export function Sidebar(props: {
         aria-label="Cowork" title="Cowork: hand off multi-step work that runs in the background">
         <Briefcase size={17} /> Cowork
       </button>
-      <label className="search">
-        <Search size={15} />
-        <input id="convo-search" placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
-      </label>
+      <div className="search-row">
+        <label className="search">
+          <Search size={15} />
+          <input id="convo-search" placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+        <button className="icon-btn" onClick={() => { setEditing(null); setPicked(picked ? null : new Set()); }}
+          disabled={!picked && !props.conversations.some(canDelete)} aria-pressed={!!picked}
+          aria-label="Select chats to delete" title="Select chats to delete">
+          <ListChecks size={17} />
+        </button>
+      </div>
+      {picked && (
+        <div className="pick-bar" role="group" aria-label="Delete chats">
+          <div className="row">
+            <label className="pick-all">
+              <input type="checkbox" checked={allShownPicked} disabled={!shown.length || deleting} onChange={toggleAllShown} />
+              Select all
+            </label>
+            <span className="hint" aria-live="polite">{pickedIds.length} selected</span>
+            <button className="icon-btn sm" onClick={() => setPicked(null)} aria-label="Cancel selection" title="Cancel">
+              <X size={15} />
+            </button>
+          </div>
+          <div className="row">
+            <button className="btn sm danger" disabled={!pickedIds.length || deleting} onClick={() => deleteMany(pickedIds, false)}>
+              <Trash2 size={14} /> Delete selected
+            </button>
+            <button className="btn sm danger" disabled={!allIds.length || deleting} onClick={() => deleteMany(allIds, true)}
+              title={group ? "Delete every chat you started in this group" : "Delete every chat"}>
+              Delete all
+            </button>
+          </div>
+        </div>
+      )}
       <nav className="convo-list scroll" aria-label="Conversations">
         {groups.length === 0 && (
           <div className="empty-list">
@@ -173,6 +238,14 @@ export function Sidebar(props: {
                     }}
                   />
                 </div>
+              ) : picked ? (
+                <label key={c.id} className={`convo-item pick${selectable(c) ? "" : " off"}`}
+                  title={selectable(c) ? c.title : c.id === props.liveId ? "A reply is still being written" : `Started by ${c.user_name}`}>
+                  <input type="checkbox" checked={picked.has(c.id) && selectable(c)} disabled={!selectable(c) || deleting}
+                    onChange={() => toggle(c.id)} />
+                  <span className="title">{c.title}</span>
+                  {c.group_id && !mine(c) && <span className="author">{c.user_name}</span>}
+                </label>
               ) : (
                 <div
                   key={c.id}
@@ -190,7 +263,7 @@ export function Sidebar(props: {
                   <ItemMenu
                     convo={c}
                     canRename={mine(c)}
-                    canDelete={mine(c) || !!group?.is_owner}
+                    canDelete={canDelete(c)}
                     onRename={() => setEditing({ id: c.id, title: c.title })}
                     onDelete={() => props.onDelete(c.id)}
                   />

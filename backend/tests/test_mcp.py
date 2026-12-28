@@ -73,7 +73,7 @@ def test_reply_loop_runs_tools_with_approval(tmp_path, monkeypatch):
     monkeypatch.setattr("cokcopilot.config.CONVERSATIONS_DIR", tmp_path / "conversations")
     seen_messages = []
 
-    async def fake_stream(settings, model, messages, tools=None):
+    async def fake_stream(settings, model, messages, tools=None, allow_tools=True):
         seen_messages.append(list(messages))
         if tools and not any(m["role"] == "tool" for m in messages):
             yield {"type": "text", "text": "Let me add."}
@@ -129,7 +129,7 @@ def test_reply_records_usage(tmp_path, monkeypatch):
     """Reported token counts are summed over tool rounds; missing ones are estimated."""
     monkeypatch.setattr("cokcopilot.config.DATA_DIR", tmp_path)
 
-    async def fake_stream(settings, model, messages, tools=None):
+    async def fake_stream(settings, model, messages, tools=None, allow_tools=True):
         yield {"type": "text", "text": "Hello there"}
         yield {"type": "end", "tool_calls": [], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}
 

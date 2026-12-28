@@ -127,8 +127,17 @@ class Conversation:
         }
 
 
+# How to talk to the provider: /chat/completions (any OpenAI-compatible API), OpenAI's newer /responses,
+# or Anthropic's /v1/messages.
+API_CHAT = "chat_completions"
+API_RESPONSES = "responses"
+API_ANTHROPIC = "anthropic"
+API_TYPES = (API_CHAT, API_RESPONSES, API_ANTHROPIC)
+
+
 @dataclass
 class Settings:
+    api_type: str = API_CHAT
     base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
     default_model: str = "gpt-4o"
@@ -174,6 +183,8 @@ class Settings:
                 except (TypeError, ValueError):
                     continue
                 setattr(s, f.name, value)
+        if s.api_type not in API_TYPES:
+            s.api_type = API_CHAT
         return s
 
     def to_dict(self) -> dict[str, Any]:

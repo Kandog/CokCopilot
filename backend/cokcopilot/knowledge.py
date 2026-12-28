@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, llm
-from .models import Settings, new_id
+from .models import API_ANTHROPIC, Settings, new_id
 from .parsers import SUPPORTED_DOC_EXT, extension, extract_document_text
 
 CHUNK_SIZE = 900
@@ -402,6 +402,10 @@ class KnowledgeBase:
                     if self.watched and self.files:
                         return result
                     found = {}
+                if self._api_vectors_unusable(settings):
+                    # The index is derived from the documents: rebuild it with local vectors.
+                    self._drop_chunk_files([f.id for f in self.files])
+                    self.files, self.chunks = [], {}
                 by_rel = {f.rel_path: f for f in self.files}
                 gone = [f for f in self.files if f.rel_path not in found]
                 if gone:
@@ -422,6 +426,10 @@ class KnowledgeBase:
         if result.changed():
             self._notify(result)
         return result
+
+    def _api_vectors_unusable(self, settings: Settings | None) -> bool:
+        """The index was made with an embeddings API, and the connection now is Anthropic's, which has none."""
+        return self.embedding_method == METHOD_API and settings is not None and settings.api_type == API_ANTHROPIC
 
     async def _index_one(
         self, rel: str, info: _Found, existing: KBFile | None, settings: Settings | None, result: SyncResult
@@ -485,6 +493,8 @@ class KnowledgeBase:
         """
         if not self.files or not query.strip():
             return []
+        if self._api_vectors_unusable(settings):
+            await self.sync(settings)
         use_api = self.embedding_method == METHOD_API and settings is not None
         if use_api:
             vecs = await llm.embed_texts(settings, [query])
