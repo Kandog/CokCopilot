@@ -163,8 +163,8 @@ def _call(tool, **args):
 
 
 def _run_docx_task(c, tmp_path):
-    docx = tmp_path / "Portal MISC.docx"
-    write_docx(docx, "# Portal\n\nReset the password from the sign-in page.")
+    docx = tmp_path / "guide.docx"
+    write_docx(docx, "# Guide\n\nReset the password from the sign-in page.")
     tid = c.post("/api/cowork/tasks", data={"goal": "Convert to Markdown", "auto_start": "true"},
                  files=[("files", (docx.name, docx.read_bytes(), "application/octet-stream"))]).json()["id"]
     return tid, wait_for(c, tid, ["done", "failed"])
@@ -176,7 +176,7 @@ def test_docx_converted_even_if_the_planned_steps_saved_nothing(local, tmp_path,
             return {"text": "I could not do it."}
         results = [m["content"] for m in messages if m["role"] == "tool"]
         if not results:
-            return _call("read_file", path="inputs/Portal MISC.docx")
+            return _call("read_file", path="inputs/guide.docx")
         if len(results) == 1:
             return _call("write_file", path="outputs/rag.md", content=results[0])
         return {"text": "Saved."}
