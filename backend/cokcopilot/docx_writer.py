@@ -57,7 +57,12 @@ _STYLES = (
     '</w:tblPr></w:style></w:styles>'
 )
 
-_INLINE = re.compile(r"(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\s][^*]*\*|\[[^\]]+\]\([^)]+\))")
+INLINE = re.compile(r"(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\s][^*]*\*|\[[^\]]+\]\([^)]+\))")
+
+
+def clean(text: str) -> str:
+    """``text`` without the control characters XML can't hold (Office refuses a file that has them)."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", text)
 
 
 def _run(text: str, bold: bool = False, italic: bool = False, code: bool = False) -> str:
@@ -65,15 +70,18 @@ def _run(text: str, bold: bool = False, italic: bool = False, code: bool = False
     if code:
         props += '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/>'
     rpr = f"<w:rPr>{props}</w:rPr>" if props else ""
-    return f'<w:r>{rpr}<w:t xml:space="preserve">{escape(text)}</w:t></w:r>'
+    lines = (f'<w:t xml:space="preserve">{escape(t)}</w:t>' for t in re.split(r"<br\s*/?>", clean(text)))
+    return f"<w:r>{rpr}{'<w:br/>'.join(lines)}</w:r>"
 
 
 def _runs(text: str, bold: bool = False) -> str:
     out = []
-    for part in _INLINE.split(text):
+    for part in INLINE.split(text):
         if not part:
             continue
-        if (part.startswith("**") and part.endswith("**")) or (part.startswith("__") and part.endswith("__")):
+        if part.startswith("***") and part.endswith("***") and len(part) > 6:
+            out.append(_run(part[3:-3], bold=True, italic=True))
+        elif (part.startswith("**") and part.endswith("**")) or (part.startswith("__") and part.endswith("__")):
             out.append(_run(part[2:-2], bold=True))
         elif part.startswith("`") and part.endswith("`"):
             out.append(_run(part[1:-1], bold=bold, code=True))
@@ -113,8 +121,17 @@ def _table(rows: list[list[str]]) -> str:
     return "".join(out)
 
 
-def _split_row(line: str) -> list[str]:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+def split_row(line: str) -> list[str]:
+    """The cells of a Markdown table row; ``\\|`` is a literal bar."""
+    line = line.strip().removeprefix("|")
+    if line.endswith("|") and not line.endswith("\\|"):
+        line = line[:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)]
+
+
+def is_table_rule(line: str) -> bool:
+    """Whether this is the ``|---|---|`` line under a table's header."""
+    return "-" in line and re.fullmatch(r"\|?[\s:|-]+\|?", line.strip()) is not None
 
 
 def markdown_to_body(md: str) -> str:
@@ -131,10 +148,10 @@ def markdown_to_body(md: str) -> str:
                 i += 1
             out.append("<w:p/>")
         elif stripped.startswith("|"):
-            rows = []
+            rows, start = [], i
             while i < len(lines) and lines[i].strip().startswith("|"):
-                if not re.fullmatch(r"\|?[\s:|-]+\|?", lines[i].strip()):
-                    rows.append(_split_row(lines[i]))
+                if i != start + 1 or not is_table_rule(lines[i]):  # later rows may hold only dashes
+                    rows.append(split_row(lines[i]))
                 i += 1
             if rows:
                 out.append(_table(rows))

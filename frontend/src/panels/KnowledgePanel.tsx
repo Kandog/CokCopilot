@@ -130,7 +130,7 @@ export function KnowledgePanel(props: {
       )}
       {picking && <FolderPicker busy={busy} onPick={(p) => link(p)} onCancel={() => setPicking(false)} />}
       <div className="row wrap" style={canManage || linked ? undefined : { display: "none" }}>
-        <input ref={fileRef} type="file" multiple hidden disabled={linked} accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.html"
+        <input ref={fileRef} type="file" multiple hidden disabled={linked} accept=".pdf,.docx,.docm,.dotx,.xlsx,.xlsm,.xltx,.pptx,.pptm,.ppsx,.rtf,.txt,.md,.csv,.tsv,.json,.xml,.html,.htm"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
             e.target.value = "";
@@ -168,12 +168,12 @@ export function KnowledgePanel(props: {
           </span>
         )}
       </div>
-      {personal && !linked && <span className="hint">PDF, Word, Markdown, text, CSV, JSON, XML or HTML · up to 25 MB each, 200 MB in total.</span>}
+      {personal && !linked && <span className="hint">PDF, Word, Excel, PowerPoint, RTF, Markdown, text, CSV, JSON, XML or HTML · up to 25 MB each, 200 MB in total.</span>}
 
       <div className="list">
         {kb && kb.files.length === 0 && (
           <div className="list-empty">
-            {linked ? (kb.syncing ? "Indexing the folder…" : "No supported documents in this folder yet (PDF, Word, Markdown, text, CSV, JSON, XML, HTML).")
+            {linked ? (kb.syncing ? "Indexing the folder…" : "No supported documents in this folder yet (PDF, Word, Excel, PowerPoint, RTF, Markdown, text, CSV, JSON, XML, HTML).")
               : group ? `No documents in ${group.name} yet. Anyone in the group can add them.`
               : personal ? "You haven't added any documents yet. Add files to ask questions about them."
               : canManage ? "No documents yet. Add PDF, Word, Markdown or text files" + (server ? "." : " — or drop them into the folder with any app.")

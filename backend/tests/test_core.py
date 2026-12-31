@@ -213,7 +213,7 @@ def test_docx_and_classification(tmp_path):
 <w:p><w:r><w:t>  </w:t></w:r></w:p>
 <w:p><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>
 </w:body></w:document>""")
-    assert extract_document_text(p) == "Hello & bye\nA\tB"
+    assert extract_document_text(p) == "Hello & bye\n\nA\tB"
 
 
 def test_existing_repo_data_loads():

@@ -138,6 +138,8 @@ async def stream(settings: Settings, req: dict[str, Any]) -> AsyncIterator[dict[
     end: dict[str, Any] = {"type": "end", "tool_calls": calls, "usage": usage(msg)}
     if calls:
         end["extra"] = {RAW: [b.model_dump(mode="json", exclude_unset=True) for b in msg.content]}
+    if msg.stop_reason == "max_tokens":
+        end["cut_off"] = True
     yield end
 
 

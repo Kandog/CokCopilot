@@ -54,7 +54,7 @@ See **[docs/DEPLOY.md](docs/DEPLOY.md)** for IIS setup, user management and buil
 
 - **Copilot-style UI:** a sidebar with chats grouped by date and search, a greeting screen with suggestions, user messages in bubbles, and a rounded composer. Light, dark and system themes.
 - **Streaming replies** with a Stop button (Esc). Markdown, tables, and syntax-highlighted code with a Copy button.
-- **Attachments:** paste, drag-and-drop or pick images (sent to vision models) and documents (PDF, DOCX, TXT, MD, CSV, JSON, XML, HTML). Documents are read locally.
+- **Attachments:** paste, drag-and-drop or pick images (sent to vision models) and documents (PDF, Word, Excel, PowerPoint, RTF, TXT, MD, CSV, TSV, JSON, XML, HTML). Documents are read locally; headings, lists and tables in Office files are kept.
 - **Edit and resend** any of your messages, **regenerate** the last reply, and **switch models** per chat from the composer.
 - **Clean up chats:** delete one from its menu, or use the checklist button next to search to delete several or all of them.
 - **Export** a chat as Markdown or JSON (chat menu → Export).
@@ -65,7 +65,7 @@ Hand off multi-step work instead of chatting turn by turn. Open **Cowork** in th
 
 1. **Plan:** Cowork breaks the task into a checklist of steps. With "Review plan first" on (the default), you can edit, add or remove steps before anything runs.
 2. **Work:** it works through the steps in the background, using your MCP tools (you approve each call, as in chat), your knowledge base and a private **workspace** of files. Progress, tool calls and step summaries show live. You can close the window and come back. **Stop** and **Resume** at any time.
-3. **Deliver:** finished files (Word `.docx`, Markdown, CSV, HTML, …) appear under **Files** to preview or download, with a final report.
+3. **Deliver:** finished files (Word, Excel, PowerPoint, Markdown, CSV, HTML, …) appear under **Files** to preview or download, with a final report.
 
 Send a follow-up ("make it shorter", "add a timeline") to plan and run more steps on the same task. Each task and its files live in `cowork/` in your data folder (per user on a team server).
 

@@ -167,7 +167,8 @@ async def stream_completion(
     ``{"type": "notice", "text": ...}``, and finally
     ``{"type": "end", "tool_calls": [...]}`` where each tool call is
     ``{"id", "name", "arguments"}`` (arguments is the raw JSON string).
-    The end event may have ``extra``: keys to add to the assistant message that repeats these tool calls.
+    The end event may have ``extra``: keys to add to the assistant message that repeats these tool calls,
+    and ``cut_off: True`` if the reply hit the Max tokens limit (its last tool call may be missing or incomplete).
     """
     if settings.api_type == API_ANTHROPIC:
         claude = await _claude()
@@ -229,6 +230,7 @@ async def _read_stream(resp: httpx.Response, filter_think: bool) -> AsyncIterato
     think = ThinkTagFilter() if filter_think else None
     calls: dict[int, dict[str, str]] = {}
     usage: dict[str, Any] | None = None
+    cut_off = False
     async for line in resp.aiter_lines():
         if not line.startswith("data:"):
             continue
@@ -247,6 +249,7 @@ async def _read_stream(resp: httpx.Response, filter_think: bool) -> AsyncIterato
         choices = data.get("choices") or []
         if not choices:
             continue
+        cut_off = cut_off or choices[0].get("finish_reason") == "length"
         delta = choices[0].get("delta") or {}
         content = delta.get("content")
         if content:
@@ -266,7 +269,8 @@ async def _read_stream(resp: httpx.Response, filter_think: bool) -> AsyncIterato
         tail = think.flush()
         if tail:
             yield {"type": "text", "text": tail}
-    yield {"type": "end", "tool_calls": [calls[k] for k in sorted(calls) if calls[k]["name"]], "usage": usage}
+    end = {"type": "end", "tool_calls": [calls[k] for k in sorted(calls) if calls[k]["name"]], "usage": usage}
+    yield {**end, "cut_off": True} if cut_off else end
 
 
 def _apply_accepted(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
@@ -365,7 +369,8 @@ async def _read_responses_stream(resp: httpx.Response, filter_think: bool) -> As
             yield {"type": "text", "text": tail}
     if cut_off:
         yield {"type": "notice", "text": "The reply reached the Max tokens limit in Settings, so it may be cut off."}
-    yield {"type": "end", "tool_calls": calls, "usage": usage}
+    end = {"type": "end", "tool_calls": calls, "usage": usage}
+    yield {**end, "cut_off": True} if cut_off else end
 
 
 async def fetch_models(settings: Settings) -> list[str]:

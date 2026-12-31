@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from . import config, llm, parsers
 from .docx_writer import write_docx
 from .models import ToolCallRecord, new_id, now_iso
+from .office_writer import write_pptx, write_xlsx
 from .usage import Usage
 
 if TYPE_CHECKING:
@@ -37,16 +38,20 @@ PLANNING, REVIEW, RUNNING, DONE, FAILED, STOPPED = "planning", "review", "runnin
 ACTIVE = (PLANNING, RUNNING)
 
 MAX_STEPS = 8
-MAX_ROUNDS_PER_STEP = 16
+MAX_ROUNDS_PER_STEP = 40
+MAX_CUT_OFFS = 4  # replies in a row that hit the Max tokens limit before the task fails
 MAX_RUNNING_PER_USER = 3
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_WORKSPACE_BYTES = 200 * 1024 * 1024
-MAX_READ_CHARS = 60_000
 MAX_TOOL_RESULT_CHARS = 30_000
+MAX_READ_CHARS = 28_000  # per read_file call; leaves room for its "more to read" note within the limit above
 MAX_UI_RESULT_CHARS = 4000
 WRITE_EXTENSIONS = {"md", "txt", "csv", "json", "html", "htm", "xml", "py", "js", "ts", "css", "yaml", "yml",
-                    "sql", "svg", "docx", "tsv", "log", "ini", "toml", "ps1", "sh", "bat"}
+                    "sql", "svg", "docx", "xlsx", "pptx", "tsv", "log", "ini", "toml", "ps1", "sh", "bat"}
+# Made from Markdown (or CSV, for Excel) rather than saved as they are.
+OFFICE_WRITERS = {"docx": write_docx, "xlsx": write_xlsx, "pptx": write_pptx}
 BUILTIN = "workspace"  # shown as the tool's "server" in the UI
+CHECK_STEP = "Check that every file the task asks for has been saved, and create any that are missing"
 
 COWORK_INTRO = (
     "You are CokCopilot Cowork, an assistant that carries out multi-step work for the user on its own. "
@@ -207,21 +212,69 @@ def builtin_tools(with_knowledge: bool) -> list[dict[str, Any]]:
 
     tools = [
         fn("list_files", "List the files in this task's workspace (the user's input files are under inputs/).", {}, []),
-        fn("read_file", "Read a file from the workspace. PDF, Word (.docx) and text files are returned as text.",
-           {"path": {"type": "string", "description": "Path relative to the workspace, e.g. inputs/report.pdf"}},
+        fn("read_file", "Read a file from the workspace. Word, Excel and PowerPoint files are returned as Markdown (headings, "
+           "lists, tables, sheets, slides); PDF, RTF and text files as text. "
+           "Long files come in parts: call again with the offset given at the end of each part.",
+           {"path": {"type": "string", "description": "Path relative to the workspace, e.g. inputs/report.pdf"},
+            "offset": {"type": "integer", "description": "Character to start from (default 0)"}},
            ["path"]),
         fn("write_file",
            "Create or overwrite a file in the workspace; use this for every deliverable. Write the full content. "
-           "A .docx path is written as a Word document from Markdown content (headings, lists, bold, tables). "
-           "Use .md for reports, .csv for tables/spreadsheets, .html for web pages.",
+           "Write long text files in parts: the first part normally, then the rest in order with append=true. "
+           "Office files are made from Markdown content. .docx: headings, lists, bold, tables. "
+           ".xlsx: each '## Name' heading starts a sheet and the table under it fills it from A1 (header in row 1), "
+           "or give CSV for a single sheet; numbers, 12.5%, $1,200.00 and YYYY-MM-DD dates become real values, and a cell "
+           "starting with = is a formula such as =SUM(B2:B9). "
+           ".pptx: '# Title' starts a title or section slide, '## Title' a content slide with short bullets or a table, "
+           "and a 'Notes:' line starts its speaker notes. "
+           "For a long Office file, write a .md file in parts, then use convert_file. "
+           "Use .md or .docx for reports, .xlsx or .csv for tables/spreadsheets, .pptx for presentations, .html for web pages.",
            {"path": {"type": "string", "description": "e.g. output/summary.docx"},
-            "content": {"type": "string", "description": "The complete file content"}},
+            "content": {"type": "string", "description": "The complete file content, or the next part of it"},
+            "append": {"type": "boolean", "description": "Add to the end of the file instead of replacing it "
+                                                         "(not for .docx, .xlsx or .pptx)"}},
            ["path", "content"]),
+        fn("convert_file",
+           "Make one workspace file from another without retyping it: a .md or .csv file into .docx, .xlsx or .pptx "
+           "(content rules as in write_file), or any readable document (Word, Excel, PowerPoint, PDF, ...) into .md or .txt.",
+           {"source": {"type": "string", "description": "e.g. output/report.md or inputs/guide.docx"},
+            "path": {"type": "string", "description": "The file to create, e.g. output/report.docx"}},
+           ["source", "path"]),
     ]
     if with_knowledge:
         tools.append(fn("search_knowledge", "Search the user's knowledge base (their documents) for passages.",
                         {"query": {"type": "string"}}, ["query"]))
     return tools
+
+
+async def _save_file(store: CoworkStore, task_id: str, p: Path, content: str, append: bool = False) -> tuple[str, bool]:
+    """Save ``content`` at ``p``, as the kind of file its extension says; returns a tool result."""
+    size = len(content.encode("utf-8", errors="replace"))
+    old = p.stat().st_size if p.is_file() else 0
+    if append:
+        size += old
+    if size > MAX_FILE_BYTES or store.used_bytes(task_id) - old + size > MAX_WORKSPACE_BYTES:
+        return "The file is too large for the workspace.", True
+    p.parent.mkdir(parents=True, exist_ok=True)
+    rel = p.relative_to(store.workspace(task_id).resolve()).as_posix()
+    warnings: list[str] = []
+    writer = OFFICE_WRITERS.get(parsers.extension(p))
+    if writer:
+        try:
+            warnings = await asyncio.to_thread(writer, p, content) or []
+        except OSError:
+            raise
+        except Exception as e:  # noqa: BLE001 - let the model correct its content
+            return f"Couldn't make {rel}: {str(e) or type(e).__name__}", True
+    else:
+        with p.open("a" if append else "w", encoding="utf-8", errors="replace") as f:
+            f.write(content)
+    result = f"Saved {rel} ({p.stat().st_size:,} bytes)."
+    if warnings:
+        result += "\nCheck these:\n" + "\n".join(f"- {w}" for w in warnings[:20])
+        if len(warnings) > 20:
+            result += f"\n- and {len(warnings) - 20} more"
+    return result, False
 
 
 async def run_builtin(state: AppState, ctx: UserCtx, store: CoworkStore, task: CoworkTask,
@@ -236,15 +289,48 @@ async def run_builtin(state: AppState, ctx: UserCtx, store: CoworkStore, task: C
             p = store.resolve(task.id, str(args.get("path") or ""))
             if not p.is_file():
                 return f"No such file: {args.get('path')}. Call list_files to see what exists.", True
-            if parsers.extension(p) in ("pdf", "docx"):
-                text = await asyncio.to_thread(parsers.extract_document_text, p)
-            elif parsers.is_image(p):
+            if parsers.is_image(p):
                 return "This is an image; its content can't be read as text.", True
-            else:
-                text = p.read_text(encoding="utf-8", errors="replace")
-            if len(text) > MAX_READ_CHARS:
-                text = text[:MAX_READ_CHARS] + f"\n\n[... truncated; the file has {len(text):,} characters]"
-            return text or "(the file is empty)", False
+            try:
+                text = await asyncio.to_thread(parsers.extract_document_text, p)
+            except OSError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a damaged document must not end the whole task
+                return f"Can't read {args.get('path')}: {str(e) or type(e).__name__}", True
+            try:
+                offset = max(0, int(args.get("offset") or 0))
+            except (TypeError, ValueError):
+                return "offset must be a whole number", True
+            if not text.strip():
+                scanned = "; its pages may be scanned images" if parsers.extension(p) == "pdf" else ""
+                return f"(no text found in the file{scanned})", False
+            if offset >= len(text):
+                return f"Nothing left to read: the file has {len(text)} characters.", False
+            end = offset + MAX_READ_CHARS
+            part = text[offset:end]
+            if end < len(text):
+                part += f"\n\n[... more to read: the file has {len(text)} characters; continue with offset={end}]"
+            return part, False
+        if name == "convert_file":
+            source = store.resolve(task.id, str(args.get("source") or ""))
+            p = store.resolve(task.id, str(args.get("path") or ""))
+            if not source.is_file():
+                return f"No such file: {args.get('source')}. Call list_files to see what exists.", True
+            if source == p:
+                return "source and path must be different files", True
+            if parsers.extension(p) not in (*OFFICE_WRITERS, "md", "txt"):
+                return "convert_file can only make .docx, .xlsx, .pptx, .md or .txt files.", True
+            if parsers.is_image(source):
+                return "This is an image; its content can't be read as text.", True
+            try:
+                text = await asyncio.to_thread(parsers.extract_document_text, source)
+            except OSError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a damaged document must not end the whole task
+                return f"Can't read {args.get('source')}: {str(e) or type(e).__name__}", True
+            if not text.strip():
+                return f"No text was found in {args.get('source')}, so nothing was saved.", True
+            return await _save_file(store, task.id, p, text)
         if name == "write_file":
             rel = str(args.get("path") or "")
             content = args.get("content")
@@ -254,16 +340,10 @@ async def run_builtin(state: AppState, ctx: UserCtx, store: CoworkStore, task: C
             ext = parsers.extension(p)
             if ext not in WRITE_EXTENSIONS:
                 return f"Can't write .{ext} files. Use one of: " + ", ".join(sorted(WRITE_EXTENSIONS)), True
-            size = len(content.encode("utf-8"))
-            old = p.stat().st_size if p.is_file() else 0
-            if size > MAX_FILE_BYTES or store.used_bytes(task.id) - old + size > MAX_WORKSPACE_BYTES:
-                return "The file is too large for the workspace.", True
-            p.parent.mkdir(parents=True, exist_ok=True)
-            if ext == "docx":
-                await asyncio.to_thread(write_docx, p, content)
-            else:
-                p.write_text(content, encoding="utf-8")
-            return f"Saved {p.relative_to(store.workspace(task.id).resolve()).as_posix()} ({p.stat().st_size:,} bytes).", False
+            append = args.get("append") is True
+            if append and ext in OFFICE_WRITERS:
+                return f"append doesn't work for .{ext} files: write a .md file in parts, then use convert_file.", True
+            return await _save_file(store, task.id, p, content, append)
         if name == "search_knowledge":
             from .chat import search_knowledge
 
@@ -285,6 +365,8 @@ PLAN_PROMPT = (
     "You plan work for an autonomous assistant. Break the user's task into 2 to {max} concrete, "
     "sequential steps the assistant can carry out with its tools ({tools}). Each step is one short "
     "imperative sentence. The last step should normally produce the deliverable file(s). "
+    "Text read from files is not carried from one step to the next, so never plan a step that only reads "
+    "or extracts: read a file in the same step that uses it. "
     "Reply with JSON only, no prose: {{\"title\": \"<short task title, max 6 words>\", \"steps\": [\"...\", \"...\"]}}"
 )
 
@@ -432,13 +514,13 @@ class CoworkManager:
 
     async def _complete(self, state: AppState, ctx: UserCtx, run: Run, messages: list[dict[str, Any]],
                         tools: list[dict[str, Any]] | None, on_text, usage: Usage,
-                        allow_tools: bool = True) -> tuple[str, list[dict[str, str]], dict[str, Any]]:
-        """One streamed model call; returns its text, tool calls and extra keys for the assistant message."""
+                        allow_tools: bool = True) -> tuple[str, list[dict[str, str]], dict[str, Any], bool]:
+        """One streamed model call: its text, tool calls, extra keys for the assistant message, and if it was cut off."""
         extra: dict[str, Any] = {}
         parts: list[str] = []
         calls: list[dict[str, str]] = []
         reported = None
-        started = False
+        started = cut_off = False
         try:
             async for ev in llm.stream_completion(ctx.settings, self._model(ctx, run.task), messages, tools,
                                                   allow_tools=allow_tools):
@@ -451,11 +533,12 @@ class CoworkManager:
                     self._note(run, ev["text"])
                 elif ev["type"] == "end":
                     calls, reported, extra = ev["tool_calls"], ev.get("usage"), ev.get("extra") or {}
+                    cut_off = bool(ev.get("cut_off"))
         finally:
             if started:
                 usage.add(reported, json.dumps(messages, ensure_ascii=False),
                           "".join(parts) + "".join(c["arguments"] for c in calls))
-        return "".join(parts), calls, extra
+        return "".join(parts), calls, extra, cut_off
 
     def _record_usage(self, state: AppState, ctx: UserCtx, run: Run, usage: Usage, tool_calls: int, error: bool) -> None:
         state.usage.record(ctx.user.id, ctx.user.name, self._model(ctx, run.task), usage,
@@ -516,14 +599,23 @@ class CoworkManager:
         instructions = state.mcp.instructions() if ctx.settings.mcp_enabled else ""
         usage = Usage()
         n_calls = [0]
+        wrote = [0]  # files saved in this run
         failed = False
         try:
-            for idx, step in enumerate(task.steps):
+            idx = -1
+            while True:
+                idx += 1
+                if idx == len(task.steps):
+                    if wrote[0] or not task.steps or task.steps[-1].title == CHECK_STEP:
+                        break
+                    # Nothing was saved. The report can't call tools, so this is the last chance to do it.
+                    task.steps.append(Step(CHECK_STEP))
+                step = task.steps[idx]
                 if step.status in ("done", "skipped"):
                     continue
                 step.status = "running"
                 store.save(task)
-                await self._run_step(state, ctx, run, idx, tools, mapping, instructions, usage, n_calls)
+                await self._run_step(state, ctx, run, idx, tools, mapping, instructions, usage, n_calls, wrote)
                 step.status = "done"
                 store.save(task)
             await self._report(state, ctx, run, usage)
@@ -548,7 +640,7 @@ class CoworkManager:
 
     async def _run_step(self, state: AppState, ctx: UserCtx, run: Run, idx: int, tools: list[dict[str, Any]],
                         mapping: dict[str, tuple[str, str]], instructions: str, usage: Usage,
-                        n_calls: list[int]) -> None:
+                        n_calls: list[int], wrote: list[int]) -> None:
         task, store = run.task, run.store
         step = task.steps[idx]
         system = "\n\n".join(p for p in [
@@ -556,7 +648,10 @@ class CoworkManager:
             self._context_block(ctx, task, store),
             f"## The plan\n{self._plan_text(task, idx)}",
             f"## Your job now\nCarry out step {idx + 1} only: {step.title}\n"
-            "Use tools as needed. Save deliverables with workspace__write_file (complete content, never placeholders). "
+            "Use tools as needed. From earlier steps you only have the outcomes above, not the text of files they read: "
+            "read any file you need again with workspace__read_file. "
+            "Save deliverables with workspace__write_file (complete content, never placeholders), long ones in parts. "
+            "If the task doesn't call for a file, don't create one. "
             "When this step is finished, reply WITHOUT calling a tool, with a short summary (2-5 sentences) "
             "of what you did and found, naming any files you saved.",
             instructions,
@@ -564,6 +659,7 @@ class CoworkManager:
         messages: list[dict[str, Any]] = [{"role": "system", "content": system},
                                           {"role": "user", "content": f"Do step {idx + 1}: {step.title}"}]
         last_text = ""
+        cut_offs = 0
         for round_no in range(MAX_ROUNDS_PER_STEP + 1):
             allow_tools = round_no < MAX_ROUNDS_PER_STEP
             if not allow_tools:
@@ -574,12 +670,27 @@ class CoworkManager:
             def on_text(t: str, item=item) -> None:
                 item["text"] += t
 
-            text, calls, extra = await self._complete(state, ctx, run, messages, tools, on_text, usage, allow_tools)
+            text, calls, extra, cut_off = await self._complete(state, ctx, run, messages, tools, on_text, usage, allow_tools)
             text = text.strip()
             if not item["text"].strip():
                 task.activity.remove(item)
             if text:
                 last_text = text
+            if cut_off and allow_tools:
+                # The reply hit the token limit, perhaps halfway through a tool call: run nothing from it.
+                cut_offs += 1
+                if cut_offs >= MAX_CUT_OFFS:
+                    raise llm.LLMError("The model's replies keep reaching the Max tokens limit, so this step can't be "
+                                       "finished. Raise Max tokens in Settings, then use Resume.")
+                if text:
+                    messages.append({"role": "assistant", "content": text})
+                messages.append({"role": "user", "content": (
+                    "Your reply reached the output limit and was cut off, so no tool call in it was run. Continue the "
+                    "step with much shorter replies: save long files in small parts using workspace__write_file, "
+                    "with append=true after the first part. For a Word, Excel or PowerPoint file, build a .md file that way, "
+                    "then make the Office file from it with workspace__convert_file.")})
+                continue
+            cut_offs = 0
             if not calls:
                 break
             for c in calls:
@@ -590,6 +701,8 @@ class CoworkManager:
             for c in calls:
                 n_calls[0] += 1
                 result = await self._tool(state, ctx, run, step.id, c, mapping)
+                if c["name"] in (f"{BUILTIN}__write_file", f"{BUILTIN}__convert_file") and result.startswith("Saved "):
+                    wrote[0] += 1
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             store.save(task)
         step.summary = last_text or "Done."
@@ -657,7 +770,8 @@ class CoworkManager:
         system = (COWORK_INTRO + "\n\nThe work is finished. Write the final report for the user in Markdown: "
                   "a one-paragraph summary of the outcome, the key results or findings, any problems or open "
                   "questions, and a 'Files' list naming each deliverable you created (not the user's inputs). "
-                  "Be concise. Do not call tools.")
+                  "Be concise. Report only what the steps did: this message is written without tools, "
+                  "so don't offer to do more work in it or give the lack of tools as a reason for anything.")
         user = (self._context_block(ctx, task, store) + f"\n\n## The plan and outcomes\n{self._plan_text(task, -1)}"
                 + ("\n\n## Files now in the workspace\n" + "\n".join(f"- {f['path']}" for f in files) if files else ""))
         task.result = ""

@@ -135,3 +135,128 @@ def test_docx_writer(tmp_path):
     with zipfile.ZipFile(p) as z:
         doc = z.read("word/document.xml").decode()
     assert "&amp; &lt;text&gt;" in doc and "<w:tbl>" in doc and "Heading2" in doc
+
+
+# -- documents: long content, cut-off replies, and tasks that saved nothing --
+
+
+def _script(monkeypatch, work):
+    """Replace the model: a two-step plan, a fixed report, and ``work(messages) -> end event`` for the steps."""
+    async def stream(settings, model, messages, tools=None, allow_tools=True):
+        if "Reply with JSON only" in messages[0]["content"]:
+            yield {"type": "text", "text": '{"title": "Convert", "steps": ["Read the documents", "Write the Markdown"]}'}
+        elif tools is None:
+            yield {"type": "text", "text": "Report"}
+        else:
+            end = work(messages)
+            if end.get("text"):
+                yield {"type": "text", "text": end["text"]}
+            yield {"type": "end", "tool_calls": end.get("calls", []), **({"cut_off": True} if end.get("cut_off") else {})}
+            return
+        yield {"type": "end", "tool_calls": []}
+
+    monkeypatch.setattr(llm, "stream_completion", stream)
+
+
+def _call(tool, **args):
+    return {"calls": [{"id": "", "name": f"workspace__{tool}", "arguments": json.dumps(args)}]}
+
+
+def _run_docx_task(c, tmp_path):
+    docx = tmp_path / "Portal MISC.docx"
+    write_docx(docx, "# Portal\n\nReset the password from the sign-in page.")
+    tid = c.post("/api/cowork/tasks", data={"goal": "Convert to Markdown", "auto_start": "true"},
+                 files=[("files", (docx.name, docx.read_bytes(), "application/octet-stream"))]).json()["id"]
+    return tid, wait_for(c, tid, ["done", "failed"])
+
+
+def test_docx_converted_even_if_the_planned_steps_saved_nothing(local, tmp_path, monkeypatch):
+    def work(messages):
+        if cowork.CHECK_STEP not in messages[1]["content"]:
+            return {"text": "I could not do it."}
+        results = [m["content"] for m in messages if m["role"] == "tool"]
+        if not results:
+            return _call("read_file", path="inputs/Portal MISC.docx")
+        if len(results) == 1:
+            return _call("write_file", path="outputs/rag.md", content=results[0])
+        return {"text": "Saved."}
+
+    _script(monkeypatch, work)
+    tid, t = _run_docx_task(local, tmp_path)
+    assert t["status"] == "done", t["error"]
+    assert [s["title"] for s in t["steps"]][2:] == [cowork.CHECK_STEP]
+    r = local.get(f"/api/cowork/tasks/{tid}/file", params={"path": "outputs/rag.md"})
+    assert "Reset the password" in r.text
+
+
+def test_cut_off_write_is_retried_in_parts(local, tmp_path, monkeypatch):
+    def work(messages):
+        said = [m["content"] for m in messages if m["role"] == "user"]
+        results = [m for m in messages if m["role"] == "tool"]
+        if "cut off" not in said[-1]:
+            return {"calls": [{"id": "x", "name": "workspace__write_file", "arguments": '{"path": "a.md", "con'}],
+                    "cut_off": True}
+        if len(results) < 2:
+            return _call("write_file", path="a.md", content=f"part {len(results)}\n", append=bool(results))
+        return {"text": "Saved a.md"}
+
+    _script(monkeypatch, work)
+    tid, t = _run_docx_task(local, tmp_path)
+    assert t["status"] == "done", t["error"]
+    assert len(t["steps"]) == 2
+    assert local.get(f"/api/cowork/tasks/{tid}/file", params={"path": "a.md"}).text.split() == ["part", "0", "part", "1"]
+
+
+def test_always_cut_off_fails_with_advice(local, tmp_path, monkeypatch):
+    _script(monkeypatch, lambda messages: {"cut_off": True})
+    _, t = _run_docx_task(local, tmp_path)
+    assert t["status"] == "failed" and "Max tokens" in t["error"]
+
+
+async def _builtin(store, name, **args):
+    return await cowork.run_builtin(None, None, store, cowork.CoworkTask("g", id="t1"), name, args)
+
+
+def test_read_file_in_parts_and_damaged_docx(tmp_path):
+    import asyncio
+
+    store = cowork.CoworkStore(tmp_path)
+    text = "".join(f"{i:06d}" for i in range(10_000))
+    store.add_file("t1", "long.txt", text.encode())
+    store.add_file("t1", "bad.docx", b"not a zip")
+
+    async def go():
+        got, offset = "", 0
+        while True:
+            part, err = await _builtin(store, "read_file", path="inputs/long.txt", offset=offset)
+            assert not err and len(part) <= cowork.MAX_TOOL_RESULT_CHARS
+            body, more, note = part.partition("\n\n[... more to read")
+            got += body
+            if not more:
+                break
+            offset = int(note.split("offset=")[1].rstrip("]"))
+        assert got == text
+        msg, err = await _builtin(store, "read_file", path="inputs/bad.docx")
+        assert err and "Can't read" in msg
+        assert (await _builtin(store, "write_file", path="a.docx", content="x", append=True))[1]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("reader, lines", [
+    ("_read_stream", ['data: {"choices": [{"delta": {}, "finish_reason": "length"}]}', "data: [DONE]"]),
+    ("_read_responses_stream", ['data: {"type": "response.incomplete", "response": '
+                                '{"incomplete_details": {"reason": "max_output_tokens"}}}']),
+])
+def test_streams_report_cut_off(reader, lines):
+    import asyncio
+
+    class Resp:
+        async def aiter_lines(self):
+            for line in lines:
+                yield line
+
+    async def go():
+        return [e async for e in getattr(llm, reader)(Resp(), False)]
+
+    assert asyncio.run(go())[-1]["cut_off"] is True

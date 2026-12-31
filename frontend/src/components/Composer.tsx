@@ -4,7 +4,7 @@ import type { Attachment, McpServer, Skill } from "../api";
 import { api } from "../api";
 import { Switch, errorText, useClickOutside, useToast } from "./ui";
 
-const ACCEPT = ".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.docx,.txt,.md,.csv,.json,.xml,.html";
+const ACCEPT = ".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.docx,.docm,.dotx,.xlsx,.xlsm,.xltx,.pptx,.pptm,.ppsx,.rtf,.txt,.md,.csv,.tsv,.json,.xml,.html,.htm";
 
 function ModelPicker(props: { value: string; models: string[]; onChange: (m: string) => void; onRefresh: () => void }) {
   const [open, setOpen] = useState(false);

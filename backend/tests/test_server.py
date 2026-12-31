@@ -224,11 +224,12 @@ def test_docx_zip_bomb_and_old_dark_mode(tmp_path):
     import zipfile
 
     from cokcopilot.models import Settings
-    from cokcopilot.parsers import MAX_DOCX_XML_BYTES, extract_document_text
+    from cokcopilot.office import MAX_PART_BYTES
+    from cokcopilot.parsers import extract_document_text
 
     p = tmp_path / "bomb.docx"
     with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("word/document.xml", b" " * (MAX_DOCX_XML_BYTES + 1))
+        z.writestr("word/document.xml", b" " * (MAX_PART_BYTES + 1))
     assert p.stat().st_size < 1_000_000
     with pytest.raises(ValueError):
         extract_document_text(p)

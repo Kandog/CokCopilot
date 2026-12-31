@@ -18,7 +18,9 @@ backend/                 Python (FastAPI) — run with `uv`
     rag.py               knowledge-only prompt, hidden SOURCES line, References footer
     memory.py            long-term memory facts
     skills.py            SKILL.md skills: parse, install (folder/.md/.zip), create
-    parsers.py           PDF/DOCX/text extraction
+    parsers.py           PDF/Office/text extraction
+    office_writer.py     Markdown/CSV to Excel, Markdown to PowerPoint
+    office.py            Word/Excel/PowerPoint to Markdown, RTF to text
     models.py, config.py data shapes, data folder, settings and conversation files
     state.py             shared app state, per-user context (settings, memory, chats), background tasks
   tests/                 pytest (Rust-test ports, MCP end-to-end, server-mode auth and isolation)
